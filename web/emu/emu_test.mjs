@@ -42,7 +42,7 @@ ok(p > 0.01 && p <= 0.5, `key 13: the drone sounds (peak ${p.toFixed(3)} after $
 ok(leds()[14 + 13] === 1, "key 13 let go: latched, its LED stays lit");
 
 const draws = ex.web_screen_draws();
-ex.web_enc(3, 2);                            // KNOB 1
+ex.web_enc(3, -2);                           // KNOB 1: sine 100 % -> 96 %
 render(20);
 ok(ex.web_screen_draws() > draws, "a knob turned redraws");
 
