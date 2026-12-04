@@ -23,6 +23,8 @@ Writes, as exact integers:
   RATE_INC[RATE_N]       those rates as phase increments per sample (Q32)
   OV_RATIO[OV_STEPS]     an overtone k 13EDO steps above its note (k = 0 .. OV_STEP_MAX, four octaves): 2^(k / 13), Q16
   OV_INC_MAX             the highest increment an overtone may play (18 kHz): above, it is muted (no aliasing)
+  OV_SIN[OV_SIN_N]       the overtones' sine, 4096 points at the waves' 0.95 peak, read without interpolation (its error
+                         ~ -62 dB: half the work of an interpolated read of the 1024-point table)
   DOT_X[13], DOT_Y[13]   the 13-step circle on the screen: offsets from its centre, step 0 at the top, clockwise
   PAN_L[NV], PAN_R[NV]   the voices' places in the stereo field, equal power, Q15: voice j alternates left and right of
                          the centre, further out as j grows (the first drones near the middle, a full cluster wide)
@@ -119,6 +121,9 @@ def main():
     out.append("#define OV_STEPS 53u")
     out.append(arr("OV_RATIO[OV_STEPS]", "uint32_t", [f"{int(round(2 ** (k / 13) * 65536))}u" for k in range(53)], 9))
     out.append(f"#define OV_INC_MAX {inc_of(18000.0)}u")
+    out += ["#define OV_SIN_N 4096u", "#define OV_SIN_BITS 12u"]
+    out.append(arr("OV_SIN[OV_SIN_N]", "int16_t",
+                   [int(round(0.95 * 32767 * math.sin(2 * math.pi * i / 4096))) for i in range(4096)], 16))
     out.append(f"#define RATE_N {len(RATE_CHZ)}u")
     out.append(arr("RATE_CHZ[RATE_N]", "uint16_t", [f"{v}u" for v in RATE_CHZ], 18))
     out.append(arr("RATE_INC[RATE_N]", "uint32_t", [f"{inc_of(v / 100.0)}u" for v in RATE_CHZ], 9))

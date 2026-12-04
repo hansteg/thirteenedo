@@ -5,7 +5,8 @@
  * Each voice is a fundamental and four overtones. The fundamental: an interpolating wavetable oscillator on the 13EDO
  * pitch, reading the wave mix (KNOB 1..4) summed once in the main loop into one band-limited table per mip level
  * (snd_mix_build), double-buffered and handed to the ISR at a block's start, so the mix costs nothing per sample; the
- * voice picks its mip from its increment (no harmonic above 19 kHz). The overtones: pure sines OV_STEP 13EDO steps
+ * voice picks its mip from its increment (no harmonic above 19 kHz). The overtones: pure sines (OV_SIN, 4096 points,
+ * no interpolation: half the work, the error ~ -62 dB) OV_STEP 13EDO steps
  * above (EDIT), at their levels (GLO, or their LFOs: the main loop's snd_ov_update), odd ones b Hz up and even ones b
  * Hz down (b from ALGORITHM): they beat against the fundamental's own harmonics and each other. An overtone at 0 %
  * costs nothing; one above 18 kHz is muted (no aliasing).
@@ -388,57 +389,64 @@ static void app_audio(int32_t *out, uint32_t n)
     dh = RATE_INC[set.beat <= BEAT_MAX ? set.beat : 0u];
     {
         int32_t fg = snd.fund_g, og[NOV];
-        uint32_t k;
-        for (k = 0; k < NOV; k++)                /* once a block: torn reads impossible, steps of 0.7 ms inaudible */
+        uint32_t k, ost[NOV];
+        for (k = 0; k < NOV; k++) {              /* once a block: torn reads impossible, steps of 0.7 ms inaudible */
             og[k] = snd.ov_g[k];
+            ost[k] = set.ov_step[k] <= OV_STEP_MAX ? set.ov_step[k] : 0u;
+        }
         for (j = 0; j < NV; j++) {
             voice_t *v = &snd.v[j];
-            uint32_t m, ph;
-            int32_t e15, g, gt, dg, gl, gr, vb[CTL];
+            uint32_t m, na = 0, ph = v->ph[0], inc = v->inc;
+            uint32_t p0 = 0, p1 = 0, p2 = 0, p3 = 0, i0 = 0, i1 = 0, i2 = 0, i3 = 0, slot[NOV];
+            int32_t e15, g, gt, dg, gl, gr, g0 = 0, g1 = 0, g2 = 0, g3 = 0;
             const int16_t *t;
             snd_control(v, j, step);
             e15 = v->env >> 9;                   /* Q15 */
             g = (int32_t)(((e15 * e15) >> 15) * VOICE_Q15 >> 15);
             if (!g && !v->gprev)
                 continue;
-            for (m = 0; m < WT_MIPS - 1u && MIP_TOP_INC[m] < v->inc; m++)
+            for (m = 0; m < WT_MIPS - 1u && MIP_TOP_INC[m] < inc; m++)
                 ;
             t = snd_comb[snd.cur][m];
-#define WT_READ(tab, p) ({ uint32_t q_ = (p) >> (32u - WT_BITS); int32_t a_ = (tab)[q_], b_ = (tab)[(q_ + 1u) & (WT_N - 1u)]; \
-                           a_ + (((b_ - a_) * (int32_t)(((p) >> (16u - WT_BITS)) & 0xFFFFu)) >> 16); })
-            ph = v->ph[0];
-            for (i = 0; i < n; i++) {            /* the fundamental */
-                vb[i] = WT_READ(t, ph) * fg >> 15;
-                ph += v->inc;
-            }
-            v->ph[0] = ph;
-            for (k = 0; k < NOV; k++) {          /* the overtones that sound */
-                const int16_t *sn = WT[W_SINE][0];
-                uint32_t inc = (uint32_t)((uint64_t)v->inc * OV_RATIO[set.ov_step[k] <= OV_STEP_MAX ? set.ov_step[k] : 0u] >> 16);
-                int32_t gk = og[k];
-                inc = k & 1u ? inc - dh : inc + dh;   /* overtones 1, 3 (k = 0, 2) up, 2, 4 down */
-                if (!gk || inc > OV_INC_MAX)
+            /* the overtones that sound this block, packed into the first na of (p, i, g) */
+            for (k = 0; k < NOV; k++) {
+                uint32_t oi = (uint32_t)((uint64_t)inc * OV_RATIO[ost[k]] >> 16);
+                oi = k & 1u ? oi - dh : oi + dh; /* overtones 1, 3 (k = 0, 2) up, 2, 4 down */
+                if (!og[k] || oi > OV_INC_MAX)
                     continue;
-                ph = v->ph[1u + k];
-                for (i = 0; i < n; i++) {
-                    vb[i] += WT_READ(sn, ph) * gk >> 15;
-                    ph += inc;
+                slot[na] = k;
+                switch (na++) {
+                case 0: p0 = v->ph[1u + k]; i0 = oi; g0 = og[k]; break;
+                case 1: p1 = v->ph[1u + k]; i1 = oi; g1 = og[k]; break;
+                case 2: p2 = v->ph[1u + k]; i2 = oi; g2 = og[k]; break;
+                default: p3 = v->ph[1u + k]; i3 = oi; g3 = og[k]; break;
                 }
-                v->ph[1u + k] = ph;
             }
-#undef WT_READ
             gt = g;
             dg = (gt - v->gprev) / (int32_t)CTL; /* (CTL: a power of two, a shift) */
             g = v->gprev;
             gl = PAN_L[j];
             gr = PAN_R[j];
-            for (i = 0; i < n; i++) {
-                int32_t s;
-                g += dg;
-                s = vb[i] * g >> 15;             /* |vb| < 1.5 x 32767: fits */
-                l[i] += s * gl >> 15;
-                r[i] += s * gr >> 15;
+            /* one pass: the fundamental (interpolated), the overtones (OV_SIN, a read each), the gain, the pan */
+#define FUND() ({ uint32_t q_ = ph >> (32u - WT_BITS); int32_t a_ = t[q_], b_ = t[(q_ + 1u) & (WT_N - 1u)]; ph += inc; \
+                  (a_ + (((b_ - a_) * (int32_t)((ph - inc) >> (16u - WT_BITS) & 0xFFFFu)) >> 16)) * fg >> 15; })
+#define OV(n) (s += OV_SIN[p##n >> (32u - OV_SIN_BITS)] * g##n >> 15, p##n += i##n)
+#define OUT() (g += dg, s = s * g >> 15, l[i] += s * gl >> 15, r[i] += s * gr >> 15)
+            switch (na) {
+            case 0: for (i = 0; i < n; i++) { int32_t s = FUND(); OUT(); } break;
+            case 1: for (i = 0; i < n; i++) { int32_t s = FUND(); OV(0); OUT(); } break;
+            case 2: for (i = 0; i < n; i++) { int32_t s = FUND(); OV(0); OV(1); OUT(); } break;
+            case 3: for (i = 0; i < n; i++) { int32_t s = FUND(); OV(0); OV(1); OV(2); OUT(); } break;
+            default: for (i = 0; i < n; i++) { int32_t s = FUND(); OV(0); OV(1); OV(2); OV(3); OUT(); } break;
             }
+#undef FUND
+#undef OV
+#undef OUT
+            v->ph[0] = ph;
+            if (na > 0u) v->ph[1u + slot[0]] = p0;
+            if (na > 1u) v->ph[1u + slot[1]] = p1;
+            if (na > 2u) v->ph[1u + slot[2]] = p2;
+            if (na > 3u) v->ph[1u + slot[3]] = p3;
             v->gprev = gt;                       /* (the ramp's rounding never accumulates) */
         }
     }
