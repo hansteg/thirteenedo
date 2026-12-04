@@ -54,5 +54,6 @@ jobs:
           path: |
             build/firmware.fwsc
             build/shots/
+            build/emu/
             build/tests.log
           if-no-files-found: ignore
