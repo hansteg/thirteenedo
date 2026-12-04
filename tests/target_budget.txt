@@ -4,5 +4,5 @@
 fm1_alnk0_irq 2110
 fm1_timer5_irq 3459
 aud_fade_half 17
-rv_render 100000
-snd_filter 100000
+rv_render 338
+snd_filter 19
