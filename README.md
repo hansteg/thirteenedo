@@ -5,7 +5,10 @@ Tap a key and its drone fades in and keeps sounding; tap it again and it fades o
 a pair of slightly detuned twins that beat slowly against each other, with a four-wave mix, a low-pass and fades
 from a tenth of a second to a minute.
 
-Custom firmware, version 0.1 (in development). The full description: [docs/SPEC.md](docs/SPEC.md).
+Custom firmware, version 0.1. The full description: [docs/SPEC.md](docs/SPEC.md).
+
+**Install it on your FM-1:** [the web installer](https://hansteg.github.io/thirteenedo/webapp/installer/) (Chrome or
+Edge, over USB). It can also return the FM-1 to the official firmware. Read [Safety](#safety) first.
 
 ## Tuning
 
@@ -44,7 +47,9 @@ artifact. Details: [BUILDING.md](BUILDING.md).
 
 ## Installing
 
-From the command line: `python3 tools/fm1_install.py firmware.fwsc` (needs `mido` and `python-rtmidi`). The way back
+The easiest way: the [web installer](https://hansteg.github.io/thirteenedo/webapp/installer/) in Chrome or Edge,
+the FM-1 connected by USB: **Install**, allow MIDI when the browser asks. It offers the latest release (a version tag
+`vX.Y` pushed builds the release and the site: `.github/workflows/release.yml`). From the command line: `python3 tools/fm1_install.py firmware.fwsc` (needs `mido` and `python-rtmidi`). The way back
 to the official firmware: `python3 tools/fm1_install.py --stock`, or M-VAVE's own updater.
 
 ## Safety
