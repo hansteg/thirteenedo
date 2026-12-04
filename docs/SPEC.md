@@ -25,7 +25,11 @@ square) for all voices, a shared low-pass, a plate reverb, long fades.
 | MASTER | Output level |
 | SCL | Toggles the SINE and TRI LFO page: KNOB 1 SINE RATE, KNOB 2 SINE SHAPE, KNOB 3 TRI RATE, KNOB 4 TRI SHAPE (rates: OFF and BEAT's; shapes: SINE, TRIANGLE, RANDOM). LED lit on the page and while either runs |
 | ENV | The same for SAW and SQUARE |
-| EDIT, GLO, ARP, SEQ, PLAY, REC | Unused |
+| EDIT | Toggles the overtone steps page: KNOB 1..4 overtone 1..4's interval, 0..52 13EDO steps above the note (1 a detent) |
+| GLO | Toggles the overtone levels page: KNOB 1..4 their levels, 0..100 % (2 % a detent); a level its LFO moves shows LFO |
+| ARP | Toggles overtones 1 and 2's LFO page (as SCL); LED lit on the page and while either runs |
+| SEQ | The same for overtones 3 and 4 |
+| PLAY, REC | Unused |
 | OCT− + OCT+ held 5 s | Reserved by the platform (boot mode, recovery) |
 
 ## The screen
@@ -42,8 +46,10 @@ square) for all voices, a shared low-pass, a plate reverb, long fades.
 
 ## The sound
 
-- 27 voices. A voice = three interpolating 1024-sample wavetable oscillators at f − b, f and f + b (b = BEAT), in phase
-  at the start, averaged: the drone swells b times a second, with a smaller ripple at 2b; at b = 0, one tone.
+- 27 voices. A voice = the fundamental, an interpolating 1024-sample wavetable oscillator reading the wave mix, plus
+  four overtones, interpolated sines OV_STEP 13EDO steps above (0..52), odd ones b Hz up and even ones b Hz down
+  (b = BEAT). The fundamental and the overtones' levels together at most 1.5 x the fundamental alone: above, all
+  scaled down. An overtone at 0 % costs nothing; one above 18 kHz is muted (no aliasing).
 - The table: the four waves (band-limited by additive synthesis, 7 mip levels for fundamentals up to 64 × 2^m Hz, no
   harmonic above 19 kHz) mixed in the main loop into one table per mip, double-buffered. A voice picks its mip from
   its upper twin's frequency.
@@ -58,6 +64,8 @@ square) for all voices, a shared low-pass, a plate reverb, long fades.
 - The filter: a zero-delay-feedback state-variable low-pass, 12 dB/octave, Q 0.707, one per channel.
 - The LFOs (lfo.c, one oscillator for all five): SINE starts in the middle going up, TRIANGLE at its low end, RANDOM
   draws a new point each cycle and moves to it in a straight line.
+- The overtones' LFOs run in the main loop too, each frame setting the overtones' gains (the audio takes them once a
+  block).
 - The waves' LFOs run in the main loop: each frame (~16 ms) the four levels (a knob's, or its LFO's 0..100 %) are summed
   into a new table and handed over (a running LFO rebuilds it every frame). Fast rates may step audibly (a level moves
   at most ~13 % a frame at 4 Hz).
@@ -78,7 +86,8 @@ filter OPEN, octave 0, reverb 30 %, decay 70, tone 60, pre-delay 20 ms); every v
 its values and gets the reverb's defaults. From v0.4 (record version 3) the LFO's four values appended (defaults: OFF,
 low 30, high 80, sine); BEAT is an index into the rate table, a record of version 1 or 2 has it converted from 0.05 Hz
 steps to the nearest rate. From v0.5 (record version 4) the waves' LFOs, four rates and four shapes (defaults: OFF,
-sine). Latched drones are
+sine). From v0.6 (record version 5) the overtones: four steps, four levels, four LFO rates and four shapes (defaults:
++13, +21, +26, +30 steps, 0 %, OFF, sine). Latched drones are
 not stored.
 
 ## MIDI
@@ -98,4 +107,6 @@ None in v0.1: MIDI in is read and dropped, nothing is sent.
 3. v0.3: three oscillators per voice, the plate reverb on the FX page.
 4. v0.4: BEAT from 0.01 Hz, the filter LFO on the LFO page.
 5. v0.5: an LFO on each wave's level (SCL, ENV pages).
-6. Hardware check: levels, the CPU load with every key latched and the filter on, the feel of the encoders.
+6. v0.6: four 13EDO overtones per drone (EDIT, GLO), their LFOs (ARP, SEQ); the fundamental a single oscillator,
+   BEAT on the overtones.
+7. Hardware check: levels, the CPU load with every key latched and the filter on, the feel of the encoders.

@@ -2,12 +2,13 @@
  * Copyright (C) 2026 Hans Tammen */
 /* The audio ISR (docs/SPEC.md "The sound"): 27 latched drone voices (NV, one for every key) in 13EDO around C4 = 261.63 Hz.
  *
- * Each voice is three interpolating wavetable oscillators at f - b, f and f + b (b from ALGORITHM): the centre on the
- * 13EDO pitch, the outer two around it, so every drone swells b times a second (with a smaller ripple at 2b between)
- * whatever its pitch; at b = 0 the three coincide. All three read the same table: the wave mix (KNOB 1..4) summed
- * once in the main loop into one band-limited table per mip level (snd_mix_build), double-buffered and handed to the
- * ISR at a block's start, so the mix costs nothing per sample. A voice picks its mip from its upper oscillator's
- * increment (no harmonic of the table above 19 kHz for any pitch it plays).
+ * Each voice is a fundamental and four overtones. The fundamental: an interpolating wavetable oscillator on the 13EDO
+ * pitch, reading the wave mix (KNOB 1..4) summed once in the main loop into one band-limited table per mip level
+ * (snd_mix_build), double-buffered and handed to the ISR at a block's start, so the mix costs nothing per sample; the
+ * voice picks its mip from its increment (no harmonic above 19 kHz). The overtones: pure sines OV_STEP 13EDO steps
+ * above (EDIT), at their levels (GLO, or their LFOs: the main loop's snd_ov_update), odd ones b Hz up and even ones b
+ * Hz down (b from ALGORITHM): they beat against the fundamental's own harmonics and each other. An overtone at 0 %
+ * costs nothing; one above 18 kHz is muted (no aliasing).
  *
  * The envelope is linear in Q24 (0 .. ENV_ONE), squared for the gain (a straight line in amplitude fades too fast at
  * the end; its square sounds even), interpolated across the block. Fades in and out take FADE_MS[set.fade] from
@@ -29,10 +30,10 @@
 #define CMD_ALL_OFF 100
 #define CMD_SHED 101
 #define RQ_N 32u                 /* requests between two blocks: a glissando over every key fits */
-#define THIRD_Q15 10923          /* 1/3: the three oscillators' average */
+#define OV_SUM_MAX 49152          /* the fundamental and the overtones together at most 1.5 (Q15): above, all scaled */
 
 typedef struct {
-    uint32_t ph[3];              /* the oscillators' phases (f - b, f, f + b), Q32 */
+    uint32_t ph[1 + NOV];        /* the fundamental's and the overtones' phases, Q32 */
     uint32_t inc;                /* the pitch's increment (STEP_INC) */
     int32_t env;                 /* Q24 */
     int32_t gprev;               /* the gain at the end of the last block, Q15 */
@@ -57,13 +58,15 @@ static struct {
     volatile uint8_t stop_req;   /* main loop -> ISR: silence at once (app_audio_stop) */
     volatile uint8_t comb_req;   /* main loop -> ISR: 1 + the comb buffer to use from now on, 0 = none */
     volatile int32_t gain_q8;    /* main loop -> ISR: MASTER, 0..256 */
+    volatile int32_t fund_g;     /* main loop -> ISR: the fundamental's gain, Q15 (snd_ov_update) */
+    volatile int32_t ov_g[NOV];  /* main loop -> ISR: each overtone's gain, Q15, 0 = off */
     volatile int8_t pub_id[NV];  /* ISR -> main loop: each voice's step */
     volatile uint8_t pub_state[NV];   /* 0 silent, 1 fading out, 2 latched */
     volatile uint8_t pub_lvl[NV];     /* its level, 0..255 */
     volatile uint32_t pub_steals;     /* latched drones taken for new ones since boot */
     volatile uint32_t pub_sheds;      /* drones dropped for the CPU since boot */
     volatile uint32_t pub_blocks;     /* blocks rendered since boot (the tests) */
-} snd = {.gain_q8 = 256};
+} snd = {.gain_q8 = 256, .fund_g = 32768};
 
 static int16_t snd_comb[2][WT_MIPS][WT_N] __attribute__((section(".pool")));   /* the mixed tables, double-buffered */
 
@@ -133,6 +136,34 @@ static int snd_mix_update(void)
     return 1;
 }
 
+/* the overtones' levels now (GLO, or their LFOs' 0..100 % while those run) as gains for the ISR, the fundamental's
+ * with them: together at most OV_SUM_MAX (all scaled down above: more overtones never clip) */
+static lfo_t snd_olfo[NOV];
+static uint16_t snd_ov_level[NOV];               /* 0..65535 (the screen, the tests) */
+
+static void snd_ov_update(void)
+{
+    static uint32_t last_ms;
+    uint32_t k, dt = fm1_ms - last_ms, samples, total = 32768u, scale = 32768u;
+    int32_t g[NOV];
+    last_ms = fm1_ms;
+    dt = dt > 1000u ? 1000u : dt;
+    samples = dt * (FS / 1000u) + dt / 10u;
+    for (k = 0; k < NOV; k++) {
+        uint32_t lv = set.ov_lfo_rate[k] && set.ov_lfo_rate[k] <= BEAT_MAX
+                          ? lfo_step(&snd_olfo[k], set.ov_lfo_rate[k], set.ov_lfo_shape[k], samples)
+                          : (uint32_t)(set.ov_level[k] > 100u ? 100u : set.ov_level[k]) * 65535u / 100u;
+        snd_ov_level[k] = (uint16_t)lv;
+        g[k] = (int32_t)(lv * 32768u / 65535u);
+        total += (uint32_t)g[k];
+    }
+    if (total > OV_SUM_MAX)
+        scale = OV_SUM_MAX * 32768u / total;
+    snd.fund_g = (int32_t)scale;
+    for (k = 0; k < NOV; k++)
+        snd.ov_g[k] = (int32_t)((uint32_t)g[k] * scale >> 15);
+}
+
 static int snd_request(int32_t cmd)              /* a toggle (a step) or CMD_ALL_OFF; 0 = the ring is full */
 {
     uint8_t h = snd.rq_head, nh = (uint8_t)((h + 1u) % RQ_N);
@@ -149,7 +180,7 @@ static __attribute__((noinline)) void voice_start(uint32_t j, int32_t id)   /* a
     voice_t *v = &snd.v[j];
     v->id = (int8_t)id;
     v->inc = STEP_INC[id - STEP_LO];
-    v->ph[0] = v->ph[1] = v->ph[2] = 0;          /* in phase: at BEAT OFF the three are one tone */
+    memset(v->ph, 0, sizeof v->ph);              /* all in phase */
     v->env = 0;
     v->gprev = 0;
     v->held = 1;
@@ -355,47 +386,61 @@ static void app_audio(int32_t *out, uint32_t n)
     if (step < 1)
         step = 1;
     dh = RATE_INC[set.beat <= BEAT_MAX ? set.beat : 0u];
-    for (j = 0; j < NV; j++) {
-        voice_t *v = &snd.v[j];
-        uint32_t inc0, inc1, inc2, m, ph0, ph1, ph2;
-        int32_t e15, g, gt, dg, gl, gr;
-        const int16_t *t;
-        snd_control(v, j, step);
-        e15 = v->env >> 9;                       /* Q15 */
-        g = (int32_t)(((e15 * e15) >> 15) * VOICE_Q15 >> 15);
-        if (!g && !v->gprev)
-            continue;
-        inc0 = v->inc - dh;
-        inc1 = v->inc;
-        inc2 = v->inc + dh;
-        for (m = 0; m < WT_MIPS - 1u && MIP_TOP_INC[m] < inc2; m++)
-            ;
-        t = snd_comb[snd.cur][m];
-        gt = g;
-        dg = (gt - v->gprev) / (int32_t)CTL;     /* (CTL: a power of two, a shift) */
-        g = v->gprev;
-        gl = PAN_L[j];
-        gr = PAN_R[j];
-        ph0 = v->ph[0];
-        ph1 = v->ph[1];
-        ph2 = v->ph[2];
-#define WT_READ(ph) ({ uint32_t q_ = (ph) >> (32u - WT_BITS); int32_t a_ = t[q_], b_ = t[(q_ + 1u) & (WT_N - 1u)]; \
-                       a_ + (((b_ - a_) * (int32_t)(((ph) >> (16u - WT_BITS)) & 0xFFFFu)) >> 16); })
-        for (i = 0; i < n; i++) {
-            int32_t s = WT_READ(ph0) + WT_READ(ph1) + WT_READ(ph2);
-            ph0 += inc0;
-            ph1 += inc1;
-            ph2 += inc2;
-            g += dg;
-            s = (s * THIRD_Q15 >> 15) * g >> 15; /* the three's average, then the gain */
-            l[i] += s * gl >> 15;
-            r[i] += s * gr >> 15;
-        }
+    {
+        int32_t fg = snd.fund_g, og[NOV];
+        uint32_t k;
+        for (k = 0; k < NOV; k++)                /* once a block: torn reads impossible, steps of 0.7 ms inaudible */
+            og[k] = snd.ov_g[k];
+        for (j = 0; j < NV; j++) {
+            voice_t *v = &snd.v[j];
+            uint32_t m, ph;
+            int32_t e15, g, gt, dg, gl, gr, vb[CTL];
+            const int16_t *t;
+            snd_control(v, j, step);
+            e15 = v->env >> 9;                   /* Q15 */
+            g = (int32_t)(((e15 * e15) >> 15) * VOICE_Q15 >> 15);
+            if (!g && !v->gprev)
+                continue;
+            for (m = 0; m < WT_MIPS - 1u && MIP_TOP_INC[m] < v->inc; m++)
+                ;
+            t = snd_comb[snd.cur][m];
+#define WT_READ(tab, p) ({ uint32_t q_ = (p) >> (32u - WT_BITS); int32_t a_ = (tab)[q_], b_ = (tab)[(q_ + 1u) & (WT_N - 1u)]; \
+                           a_ + (((b_ - a_) * (int32_t)(((p) >> (16u - WT_BITS)) & 0xFFFFu)) >> 16); })
+            ph = v->ph[0];
+            for (i = 0; i < n; i++) {            /* the fundamental */
+                vb[i] = WT_READ(t, ph) * fg >> 15;
+                ph += v->inc;
+            }
+            v->ph[0] = ph;
+            for (k = 0; k < NOV; k++) {          /* the overtones that sound */
+                const int16_t *sn = WT[W_SINE][0];
+                uint32_t inc = (uint32_t)((uint64_t)v->inc * OV_RATIO[set.ov_step[k] <= OV_STEP_MAX ? set.ov_step[k] : 0u] >> 16);
+                int32_t gk = og[k];
+                inc = k & 1u ? inc - dh : inc + dh;   /* overtones 1, 3 (k = 0, 2) up, 2, 4 down */
+                if (!gk || inc > OV_INC_MAX)
+                    continue;
+                ph = v->ph[1u + k];
+                for (i = 0; i < n; i++) {
+                    vb[i] += WT_READ(sn, ph) * gk >> 15;
+                    ph += inc;
+                }
+                v->ph[1u + k] = ph;
+            }
 #undef WT_READ
-        v->ph[0] = ph0;
-        v->ph[1] = ph1;
-        v->ph[2] = ph2;
-        v->gprev = gt;                           /* (the ramp's rounding never accumulates) */
+            gt = g;
+            dg = (gt - v->gprev) / (int32_t)CTL; /* (CTL: a power of two, a shift) */
+            g = v->gprev;
+            gl = PAN_L[j];
+            gr = PAN_R[j];
+            for (i = 0; i < n; i++) {
+                int32_t s;
+                g += dg;
+                s = vb[i] * g >> 15;             /* |vb| < 1.5 x 32767: fits */
+                l[i] += s * gl >> 15;
+                r[i] += s * gr >> 15;
+            }
+            v->gprev = gt;                       /* (the ramp's rounding never accumulates) */
+        }
     }
     if (set.lfo_rate && set.lfo_rate <= BEAT_MAX) {
         int32_t a[3];

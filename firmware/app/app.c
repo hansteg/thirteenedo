@@ -6,7 +6,7 @@
  *   data.c    the settings and their record; the generated tables (tools/gen_thirteen.py)
  *   reverb.c  the plate reverb (Dattorro)
  *   lfo.c     the LFOs: the filter's sweep, the four waves' levels
- *   sound.c   the audio ISR: 27 three-oscillator drone voices, the wave mix, the low-pass, the reverb, the limiter
+ *   sound.c   the audio ISR: 27 drone voices (a fundamental and four overtones), the wave mix, the low-pass, the reverb, the limiter
  *   ui.c      the panel: keys, encoders, buttons, LEDs, the screen */
 #ifndef APP_NAME
 #define APP_NAME "THIRTEEN"
@@ -26,6 +26,7 @@ static void app_init(void)
 {
     data_load();
     snd_mix_update();                            /* the first mixed tables, before the audio starts */
+    snd_ov_update();
     msg(APP_NAME " " APP_VERSION);
     ui.msg_until = fm1_ms + 3000u;
     ui_draw();

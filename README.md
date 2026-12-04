@@ -2,8 +2,8 @@
 
 A latching drone machine in **13EDO** (13 equal divisions of the octave) for the **M-VAVE FM-1** pocket synthesizer.
 Tap a key and its drone fades in and keeps sounding; tap it again and it fades out. Up to 27 drones at once, one for
-every key, each three oscillators that beat slowly against each other, with a four-wave mix, a low-pass, a plate
-reverb and fades from a tenth of a second to a minute.
+every key, each a fundamental and four overtones on 13EDO steps that clash and beat against it, with a four-wave
+mix, a low-pass, a plate reverb, six LFOs and fades from a tenth of a second to a minute.
 
 Custom firmware, version 0.1. The full description: [docs/SPEC.md](docs/SPEC.md).
 
@@ -24,12 +24,15 @@ keys do not mean anything here: in 13EDO there are 13 notes to the octave, not 1
 | **Keys** | Tap: the drone latches (fades in). Tap again: it fades out. A key lights while its drone is latched |
 | **KNOB 1, 2, 3, 4** | The wave mix: sine, triangle, sawtooth, square, 0–100 % each (above 100 % in all, scaled down: no clipping) |
 | **SELECT** | Fade time, in and out: 0.10 s … 60 s |
-| **ALGORITHM** | Beating, 0.01–4 Hz (0.01 Hz steps up to 0.10): each drone's three oscillators sit at f − b, f, f + b, so it swells b times a second (with a smaller ripple between), at every pitch alike |
+| **ALGORITHM** | Beating, 0.01–4 Hz (0.01 Hz steps up to 0.10): overtones 1 and 3 move b Hz up, 2 and 4 b Hz down, so they beat against the fundamental's harmonics (an overtone at +0 steps is a beating unison) |
 | **PRESETS** | Low-pass filter, 40 Hz … 20 kHz, or OPEN (while the filter LFO is off) |
 | **OCT− / OCT+** | New drones an octave lower / higher (±2); latched drones keep their pitch |
 | **FX** | The reverb page: KNOB 1–4 become REVERB level, DECAY, TONE (dark … bright), PRE-delay (0–250 ms); FX again: back to the wave mix |
 | **LFO** | The filter LFO page: KNOB 1–4 become RATE (OFF, 0.01–4 Hz, the steps of BEAT), LOW and HIGH (the sweep's ends; HIGH below LOW sweeps downwards), SHAPE (sine, triangle, random); LFO again: back to the wave mix. The LFO LED stays lit while the LFO runs |
 | **SCL** / **ENV** | The waves' LFOs: SCL for SINE and TRI, ENV for SAW and SQUARE; KNOB 1 and 3 their RATE (OFF, 0.01–4 Hz), KNOB 2 and 4 their SHAPE (sine, triangle, random). A running LFO sweeps its wave over the whole 0–100 % (the mix page shows LFO); OFF gives the knob's level back. Again: back to the wave mix. The LED stays lit while one of its LFOs runs |
+| **EDIT** | The overtones' intervals: KNOB 1–4 set overtones 1–4, 0–52 13EDO steps above the note (shown in steps and cents); defaults +13 (octave), +21 (1938 ¢), +26 (two octaves), +30 (2769 ¢) |
+| **GLO** | The overtones' levels, 0–100 % (100 %: as loud as the fundamental); all start at 0 % |
+| **ARP** / **SEQ** | The overtones' LFOs: ARP for overtones 1 and 2, SEQ for 3 and 4; RATE and SHAPE as on SCL / ENV, sweeping a level over 0–100 % |
 | **HOME** | All drones off (they fade out) |
 | **SAVE** | Tap: keep the settings. Hold: the defaults (not saved until the next tap) |
 | **MASTER** | Output level |

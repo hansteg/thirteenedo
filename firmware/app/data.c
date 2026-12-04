@@ -6,6 +6,7 @@
 #include "thirteen_data.h"
 
 enum { W_SINE, W_TRI, W_SAW, W_SQUARE, NWAVES };
+#define NOV 4u                   /* overtones a drone */
 
 /* the stored record: append-only (new fields at the end; a shorter record leaves them at their defaults) */
 typedef struct {
@@ -28,9 +29,15 @@ typedef struct {
     /* SET_VER 4 (v0.5): the waves' LFOs (SCL page: sine, triangle; ENV page: sawtooth, square) */
     uint8_t wlfo_rate[NWAVES];   /* an index into RATE_CHZ, 0 = OFF (the wave at its knob's level) */
     uint8_t wlfo_shape[NWAVES];  /* LFO_SINE, LFO_TRI, LFO_RANDOM */
+    /* SET_VER 5 (v0.6): the four overtones (EDIT: steps, GLO: levels, ARP / SEQ: their LFOs) */
+    uint8_t ov_step[NOV];        /* 0..OV_STEP_MAX 13EDO steps above the note */
+    uint8_t ov_level[NOV];       /* 0..100 % (100 %: as loud as the fundamental) */
+    uint8_t ov_lfo_rate[NOV];    /* an index into RATE_CHZ, 0 = OFF */
+    uint8_t ov_lfo_shape[NOV];
 } settings_t;
 
-#define SET_VER 4u               /* 1: v0.1..v0.2 (no reverb), 2: v0.3 (no LFO, BEAT in 0.05 Hz steps), 3: v0.4 */
+#define SET_VER 5u               /* 1: v0.1..v0.2 (no reverb), 2: v0.3 (no LFO, BEAT in 0.05 Hz steps), 3: v0.4,
+                                  * 4: v0.5 (no overtones) */
 #define SET_SLOT 34u             /* clear of Solinaesque (0..32) and Looching 2026 (35) on a shared unit */
 #define MIX_MAX 100
 #define BEAT_MAX (RATE_N - 1u)
@@ -45,6 +52,7 @@ static settings_t set;
 
 static const char *const WAVE_NAME[NWAVES] = {"SINE", "TRI", "SAW", "SQUARE"};
 static const char *const SHAPE_NAME[NSHAPES] = {"SINE", "TRIANGLE", "RANDOM"};
+static const uint8_t OV_STEP_DEFAULT[NOV] = {13, 21, 26, 30};   /* the octave, 1938 c, two octaves, 2769 c */
 
 static uint8_t rate_index(uint32_t chz)          /* the RATE_CHZ entry nearest to chz (0 only for 0) */
 {
@@ -77,6 +85,10 @@ static void set_defaults(void)                   /* a pure sine drone, 4 s fades
     set.lfo_shape = LFO_SINE;
     memset(set.wlfo_rate, 0, sizeof set.wlfo_rate);
     memset(set.wlfo_shape, 0, sizeof set.wlfo_shape);
+    memcpy(set.ov_step, OV_STEP_DEFAULT, sizeof set.ov_step);
+    memset(set.ov_level, 0, sizeof set.ov_level);
+    memset(set.ov_lfo_rate, 0, sizeof set.ov_lfo_rate);
+    memset(set.ov_lfo_shape, 0, sizeof set.ov_lfo_shape);
 }
 
 static void set_clamp(void)                      /* never trust what was stored (another version, a damaged copy) */
@@ -117,6 +129,16 @@ static void set_clamp(void)                      /* never trust what was stored 
                 set.wlfo_rate[w] = 0;
             if (set.wlfo_shape[w] >= NSHAPES)
                 set.wlfo_shape[w] = LFO_SINE;
+        }
+        for (w = 0; w < NOV; w++) {
+            if (set.ov_step[w] > OV_STEP_MAX)
+                set.ov_step[w] = OV_STEP_DEFAULT[w];
+            if (set.ov_level[w] > 100)
+                set.ov_level[w] = 100;
+            if (set.ov_lfo_rate[w] > BEAT_MAX)
+                set.ov_lfo_rate[w] = 0;
+            if (set.ov_lfo_shape[w] >= NSHAPES)
+                set.ov_lfo_shape[w] = LFO_SINE;
         }
     }
 }
@@ -184,6 +206,15 @@ static void fmt_filter(char *b, uint32_t i)      /* "OPEN", "850 Hz", "2.4 kHz" 
         fmt_dec(b, (int32_t)((hz + 50u) / 100u), 1);
         str_cpy(b + str_len(b), " kHz", 5);
     }
+}
+
+static void fmt_ov_step(char *b, uint32_t k)     /* "+21 st  1938 c" */
+{
+    b[0] = '+';
+    fmt_int(b + 1, (int32_t)k);
+    str_cpy(b + str_len(b), " st  ", 6);
+    fmt_int(b + str_len(b), (int32_t)((k * 120000u / 13u + 50u) / 100u));   /* cents, rounded */
+    str_cpy(b + str_len(b), " c", 3);
 }
 
 static void fmt_chz(char *b, uint32_t chz)       /* centi-Hz -> "261.6 Hz" */
