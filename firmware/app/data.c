@@ -25,9 +25,12 @@ typedef struct {
     uint8_t lfo_rate;            /* an index into RATE_CHZ, 0 = OFF (the filter at PRESETS' cutoff) */
     uint8_t lfo_lo, lfo_hi;      /* the sweep's ends, 0..100 on the PRESETS scale (lo > hi: the sweep runs downwards) */
     uint8_t lfo_shape;           /* LFO_SINE, LFO_TRI, LFO_RANDOM */
+    /* SET_VER 4 (v0.5): the waves' LFOs (SCL page: sine, triangle; ENV page: sawtooth, square) */
+    uint8_t wlfo_rate[NWAVES];   /* an index into RATE_CHZ, 0 = OFF (the wave at its knob's level) */
+    uint8_t wlfo_shape[NWAVES];  /* LFO_SINE, LFO_TRI, LFO_RANDOM */
 } settings_t;
 
-#define SET_VER 3u               /* 1: v0.1..v0.2 (no reverb), 2: v0.3 (no LFO, BEAT in 0.05 Hz steps) */
+#define SET_VER 4u               /* 1: v0.1..v0.2 (no reverb), 2: v0.3 (no LFO, BEAT in 0.05 Hz steps), 3: v0.4 */
 #define SET_SLOT 34u             /* clear of Solinaesque (0..32) and Looching 2026 (35) on a shared unit */
 #define MIX_MAX 100
 #define BEAT_MAX (RATE_N - 1u)
@@ -72,6 +75,8 @@ static void set_defaults(void)                   /* a pure sine drone, 4 s fades
     set.lfo_lo = 30;
     set.lfo_hi = 80;
     set.lfo_shape = LFO_SINE;
+    memset(set.wlfo_rate, 0, sizeof set.wlfo_rate);
+    memset(set.wlfo_shape, 0, sizeof set.wlfo_shape);
 }
 
 static void set_clamp(void)                      /* never trust what was stored (another version, a damaged copy) */
@@ -105,6 +110,15 @@ static void set_clamp(void)                      /* never trust what was stored 
         set.lfo_hi = FILT_OPEN;
     if (set.lfo_shape >= NSHAPES)
         set.lfo_shape = LFO_SINE;
+    {
+        uint32_t w;
+        for (w = 0; w < NWAVES; w++) {
+            if (set.wlfo_rate[w] > BEAT_MAX)
+                set.wlfo_rate[w] = 0;
+            if (set.wlfo_shape[w] >= NSHAPES)
+                set.wlfo_shape[w] = LFO_SINE;
+        }
+    }
 }
 
 static void data_load(void)                      /* defaults, then the record over them */

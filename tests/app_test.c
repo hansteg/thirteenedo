@@ -377,7 +377,7 @@ static void sound(void)
         {   /* the triangle starts at LOW: the coefficient set at phase 0 is LOW's */
             int32_t a[3];
             set.lfo_shape = LFO_TRI;
-            snd.lfo_ph = 0;
+            snd.flfo.ph = 0;
             snd_lfo_coef(a, 1);
             for (j = 0; j < 3u; j++)
                 if (abs(a[j] - FILT_A[10][j]) > abs(FILT_A[11][j] - FILT_A[10][j]))
@@ -385,7 +385,7 @@ static void sound(void)
             check("LFO TRIANGLE: from LOW", j == 3u);
             set.lfo_lo = 90;                     /* LOW above HIGH: the sweep runs downwards */
             set.lfo_hi = 10;
-            snd.lfo_ph = 0;
+            snd.flfo.ph = 0;
             snd_lfo_coef(a, 1);
             check("LFO LOW above HIGH: from 90 down", abs(a[0] - FILT_A[90][0]) <= abs(FILT_A[91][0] - FILT_A[90][0]));
         }
@@ -577,6 +577,81 @@ static void lfo_page(void)
     host_frame();
 }
 
+/* ------------------------------------------------------- the waves' LFOs --- */
+static void wave_lfos(void)
+{
+    uint32_t i, lo = 65535, hi = 0;
+    quiet();
+    press(B_SCL);
+    check("SCL: the sine and triangle LFO page, its LED lit", ui.page == PG_SCL && host_led[panel.btn[B_SCL]]);
+    host_turn(EN_K1, 26);                        /* sine: 1.00 Hz */
+    host_turn(EN_K2, 1);                         /* TRIANGLE */
+    host_turn(EN_K3, 5);                         /* triangle: 0.05 Hz */
+    host_turn(EN_K4, 2);                         /* RANDOM */
+    host_frame();
+    check("SCL page: KNOB 1..4: sine 1.00 Hz TRIANGLE, triangle 0.05 Hz RANDOM",
+          RATE_CHZ[set.wlfo_rate[W_SINE]] == 100u && set.wlfo_shape[W_SINE] == LFO_TRI &&
+          RATE_CHZ[set.wlfo_rate[W_TRI]] == 5u && set.wlfo_shape[W_TRI] == LFO_RANDOM);
+    check("SCL page: the knobs' own levels untouched", set.mix[W_SINE] == 100u && set.mix[W_TRI] == 0u);
+    lint("layout lint: the SCL page");
+    host_png("build/shots/scl.png");
+    press(B_ENV);
+    check("ENV: the sawtooth and square LFO page", ui.page == PG_ENV);
+    host_turn(EN_K3, 35);
+    host_frame();
+    check("ENV page: KNOB 3 is the square's rate (4.00 Hz at most)", set.wlfo_rate[W_SQUARE] == BEAT_MAX &&
+                                                                       set.wlfo_rate[W_SAW] == 0u);
+    lint("layout lint: the ENV page");
+    host_turn(EN_K3, -99);
+    host_frame();                                /* (a frame takes the buttons before the knobs) */
+    press(B_ENV);
+    check("ENV again: the waves; SCL's LED stays lit (its LFOs run)", ui.page == PG_WAVES &&
+                                                                     host_led[panel.btn[B_SCL]] &&
+                                                                     !host_led[panel.btn[B_ENV]]);
+    lint("layout lint: the waves page with two LFOs");
+    host_png("build/shots/waves_lfo.png");
+
+    /* the sine's level, 1 Hz triangle: the whole range in a second */
+    set.wlfo_rate[W_TRI] = 0;
+    for (i = 0; i < 70u; i++) {                  /* 70 frames of 16 ms, the audio taking each hand-over */
+        host_frame();
+        render(CTL);
+        lo = snd_level[W_SINE] < lo ? snd_level[W_SINE] : lo;
+        hi = snd_level[W_SINE] > hi ? snd_level[W_SINE] : hi;
+    }
+    check("sine LFO 1 Hz: its level sweeps 0..100 %", lo < 3000u && hi > 62000u);
+    check("... the triangle (OFF) stays at its knob's 0 %", snd_level[W_TRI] == 0u);
+    host_render(buf, CTL);                       /* the audio takes the last hand-over */
+    {   /* the table follows: the level in the comb's mip 0, a quarter cycle in (the sine's peak) */
+        int32_t c = snd_comb[snd.cur][0][WT_N / 4u], w = WT[W_SINE][0][WT_N / 4u];
+        check("... and the mixed table follows it", abs(c - w * (int32_t)snd_level[W_SINE] / 65535) <= w / 50 + 2);
+    }
+    set.wlfo_rate[W_SINE] = 0;
+    for (i = 0; i < 3u; i++) {
+        host_frame();
+        render(CTL);
+    }
+    check("sine LFO OFF: back to its knob's 100 %", snd_level[W_SINE] == 65535u);
+    {   /* all four LFOs at once, every key: the levels sum above 100 %, scaled down; no runaway */
+        uint32_t k, w;
+        for (w = 0; w < NWAVES; w++) {
+            set.wlfo_rate[w] = (uint8_t)(20u + w * 4u);
+            set.wlfo_shape[w] = (uint8_t)(w % NSHAPES);
+        }
+        for (k = 0; k < 27u; k++) {
+            key(k);
+            render(CTL * 4u);
+        }
+        render(SEC * 2u);
+        check("four wave LFOs, 27 drones: below full scale", peak(0, SEC * 2u) < 32767 && peak(0, SEC * 2u) > 1000);
+        for (w = 0; w < NWAVES; w++)
+            set.wlfo_rate[w] = 0;
+        press(B_HOME);
+        render(SEC / 2u);
+    }
+    quiet();
+}
+
 /* ---------------------------------------------------------------- record --- */
 static void record(void)
 {
@@ -592,6 +667,8 @@ static void record(void)
     set.lfo_lo = 12;
     set.lfo_hi = 77;
     set.lfo_shape = LFO_TRI;
+    set.wlfo_rate[W_SAW] = 9;
+    set.wlfo_shape[W_SQUARE] = LFO_RANDOM;
     host_frame();
     press(B_SAVE);
     check("SAVE: saved", ui.saved == 1);
@@ -599,7 +676,8 @@ static void record(void)
     data_load();
     check("power-on: the saved settings", set.mix[W_TRI] == 42u && set.fade == 15u && set.beat == 33u &&
                                           set.filter == 61u && set.oct == -1 && set.rv_decay == 88u &&
-                                          set.lfo_rate == 7u && set.lfo_lo == 12u && set.lfo_hi == 77u && set.lfo_shape == LFO_TRI);
+                                          set.lfo_rate == 7u && set.lfo_lo == 12u && set.lfo_hi == 77u && set.lfo_shape == LFO_TRI &&
+                                          set.wlfo_rate[W_SAW] == 9u && set.wlfo_shape[W_SQUARE] == LFO_RANDOM);
     host_press(B_SAVE, 1);
     frames(40);
     host_press(B_SAVE, 0);
@@ -626,7 +704,8 @@ static void record(void)
         data_load();
         check("a v0.2 record (no reverb): its values, the reverb's defaults",
               set.mix[W_SAW] == 55u && set.oct == 1 && set.rv_level == 30u && set.rv_decay == 70u && set.rv_pre == 20u &&
-              set.beat == rate_index(50) && set.lfo_rate == 0u && set.lfo_hi == 80u);
+              set.beat == rate_index(50) && set.lfo_rate == 0u && set.lfo_hi == 80u &&
+              set.wlfo_rate[W_SINE] == 0u && set.wlfo_shape[W_SAW] == LFO_SINE);
         check("... its BEAT converted to the new steps (0.50 Hz)", RATE_CHZ[set.beat] == 50u);
     }
 }
@@ -639,6 +718,7 @@ int main(void)
     sound();
     reverb();
     lfo_page();
+    wave_lfos();
     record();
     printf(failed ? "app test FAILED (%d)\n" : "app test passed\n", failed);
     return failed != 0;

@@ -13,7 +13,8 @@
 #define C_FADE RGB(140, 92, 28)
 
 enum { A_BAND, A_CIRCLE, A_PARAMS, A_MIX, A_STATUS, NAREAS };
-enum { PG_WAVES, PG_FX, PG_LFO };                /* what KNOB 1..4 set and the lower area shows */
+enum { PG_WAVES, PG_FX, PG_LFO, PG_SCL, PG_ENV };   /* what KNOB 1..4 set and the lower area shows; SCL: the sine's
+                                                 * and the triangle's LFOs, ENV: the sawtooth's and the square's */
 
 #define BAND_H 18
 #define TOP_Y 22                 /* the circle (left) and the three values (right): 22..142 */
@@ -36,7 +37,7 @@ static struct {
     const char *msg;
     uint32_t msg_until;
     int8_t saved;                /* the last SAVE: 1 saved, -1 failed (the tests) */
-    uint8_t page;                /* PG_WAVES; PG_FX (FX toggles it), PG_LFO (LFO toggles it) */
+    uint8_t page;                /* PG_WAVES; PG_FX, PG_LFO, PG_SCL, PG_ENV (their buttons toggle them) */
     int8_t last_id;              /* the last step a key toggled (the circle's centre) */
     uint8_t touched;             /* a key was played since boot */
     uint32_t frames;
@@ -156,9 +157,15 @@ static void draw_params(void)                    /* x 120..240: fade, beating, f
     cv_blit(120, TOP_Y);
 }
 
-static const char *const KNOB_NAME[3][4] = {{"SINE", "TRI", "SAW", "SQUARE"},
+static const char *const KNOB_NAME[5][4] = {{"SINE", "TRI", "SAW", "SQUARE"},
                                            {"REVERB", "DECAY", "TONE", "PRE"},
-                                           {"RATE", "LOW", "HIGH", "SHAPE"}};
+                                           {"RATE", "LOW", "HIGH", "SHAPE"},
+                                           {"SINE RATE", "SINE SHAPE", "TRI RATE", "TRI SHAPE"},
+                                           {"SAW RATE", "SAW SHAPE", "SQR RATE", "SQR SHAPE"}};
+
+static uint32_t wave_of(uint32_t k) { return (ui.page == PG_ENV ? 2u : 0u) + (k >> 1); }   /* SCL / ENV: k's wave */
+
+static int wlfo_on(uint32_t w) { return set.wlfo_rate[w] != 0u; }
 
 static void fmt_cut(char *b, uint32_t i)         /* a cutoff on the PRESETS scale, always in Hz ("20 kHz", not OPEN) */
 {
@@ -182,12 +189,29 @@ static uint32_t knob_val(uint32_t k, uint32_t *max)   /* KNOB k's value on the p
         *max = k == 0u ? BEAT_MAX : k == 3u ? NSHAPES - 1u : FILT_OPEN;
         return k == 0u ? set.lfo_rate : k == 1u ? set.lfo_lo : k == 2u ? set.lfo_hi : set.lfo_shape;
     }
+    if (ui.page == PG_SCL || ui.page == PG_ENV) {   /* even k: a rate, odd: a shape */
+        *max = k & 1u ? NSHAPES - 1u : BEAT_MAX;
+        return k & 1u ? set.wlfo_shape[wave_of(k)] : set.wlfo_rate[wave_of(k)];
+    }
     *max = MIX_MAX;
     return set.mix[k];
 }
 
+static int is_shape(uint32_t k) { return (ui.page == PG_LFO && k == 3u) || ((ui.page == PG_SCL || ui.page == PG_ENV) && (k & 1u)); }
+
 static void knob_text(char *b, uint32_t k, uint32_t v)
 {
+    if (ui.page == PG_SCL || ui.page == PG_ENV) {
+        if (k & 1u)
+            str_cpy(b, SHAPE_NAME[v < NSHAPES ? v : 0u], 12);
+        else
+            fmt_beat(b, v);
+        return;
+    }
+    if (ui.page == PG_WAVES && wlfo_on(k)) {
+        str_cpy(b, "LFO", 4);
+        return;
+    }
     if (ui.page == PG_LFO) {
         if (k == 0u)
             fmt_beat(b, v);
@@ -208,14 +232,17 @@ static void draw_mix(void)                       /* KNOB 1..4: the four waves, t
     cv_begin(240, MIX_H, C_BG);
     cv_rect(6, 0, 228, 1, ui.page != PG_WAVES ? C_ACC : C_DIM);
     for (k = 0; k < 4u; k++) {
-        int32_t y = 5 + (int32_t)k * 17, bw = 112;
+        int wide = ui.page == PG_SCL || ui.page == PG_ENV;   /* longer labels: a shorter bar */
+        int32_t y = 5 + (int32_t)k * 17, bx = wide ? 86 : 62, bw = wide ? 88 : 112;
         v = knob_val(k, &max);
         cv_text_on(6, y + 1, &AF_S, KNOB_NAME[ui.page][k], C_MID, C_BG);
-        cv_rect(62, y + 4, bw, 8, C_SURF);
-        if (ui.page == PG_LFO && k == 3u)        /* the shape: its third of the bar */
-            cv_rect(62 + bw * (int32_t)v / 3, y + 4, bw / 3, 8, C_ACC);
+        cv_rect(bx, y + 4, bw, 8, C_SURF);
+        if (is_shape(k))                         /* the shape: its third of the bar */
+            cv_rect(bx + bw * (int32_t)v / 3, y + 4, bw / 3, 8, C_ACC);
+        else if (ui.page == PG_WAVES && wlfo_on(k))   /* its LFO moves it over the whole bar */
+            cv_rect(bx, y + 4, bw, 8, C_FADE);
         else if (v)
-            cv_rect(62, y + 4, 1 + (bw - 1) * (int32_t)v / (int32_t)max, 8, C_ACC);
+            cv_rect(bx, y + 4, 1 + (bw - 1) * (int32_t)v / (int32_t)max, 8, C_ACC);
         knob_text(b, k, v);
         cv_text_r(234, y + 1, &AF_S, b, C_TEXT, C_BG);
     }
@@ -231,7 +258,9 @@ static void draw_status(void)
         cv_text_in(0, 2, 240, &AF_S,
                    ui.page == PG_FX    ? "KNOBS: REVERB   FX: BACK TO WAVES"
                    : ui.page == PG_LFO ? "KNOBS: FILTER LFO   LFO: BACK TO WAVES"
-                                       : "HOME: ALL OFF   FX: REVERB   LFO: SWEEP",
+                   : ui.page == PG_SCL ? "KNOBS: SINE, TRI LFOS   SCL: BACK"
+                   : ui.page == PG_ENV ? "KNOBS: SAW, SQUARE LFOS   ENV: BACK"
+                                       : "FX: REVERB   LFO: FILTER   SCL ENV: WAVES",
                    C_MID, C_SURF);
     cv_blit(0, STATUS_Y);
 }
@@ -261,6 +290,7 @@ static uint32_t sig_area(uint32_t a)
         for (w = 0; w < 4u; w++) {
             uint32_t max;
             h = fnv(h, knob_val(w, &max));
+            h = fnv(h, (uint32_t)wlfo_on(w));
         }
         break;
     default:
@@ -304,7 +334,13 @@ static void ui_knobs(void)
     for (k = 0; k < 4u; k++) {
         if ((s = panel_enc(EN_K1 + k)) == 0)
             continue;
-        if (ui.page == PG_LFO) {
+        if (ui.page == PG_SCL || ui.page == PG_ENV) {
+            uint32_t w = wave_of(k);
+            if (k & 1u)
+                set.wlfo_shape[w] = (uint8_t)clampi(set.wlfo_shape[w] + s, 0, NSHAPES - 1);
+            else
+                set.wlfo_rate[w] = (uint8_t)clampi(set.wlfo_rate[w] + s, 0, BEAT_MAX);
+        } else if (ui.page == PG_LFO) {
             if (k == 0u)
                 set.lfo_rate = (uint8_t)clampi(set.lfo_rate + s, 0, BEAT_MAX);
             else if (k == 1u)
@@ -367,6 +403,12 @@ static void ui_buttons(void)
             case B_LFO:
                 ui.page = ui.page == PG_LFO ? PG_WAVES : PG_LFO;
                 break;
+            case B_SCL:
+                ui.page = ui.page == PG_SCL ? PG_WAVES : PG_SCL;
+                break;
+            case B_ENV:
+                ui.page = ui.page == PG_ENV ? PG_WAVES : PG_ENV;
+                break;
             case B_OCTDN:
             case B_OCTUP:
                 set.oct = (int8_t)clampi(set.oct + (b == B_OCTUP ? 1 : -1), -OCT_MAX, OCT_MAX);
@@ -420,7 +462,9 @@ static void ui_leds(void)                        /* the keys whose step is latch
         fm1_led_key(14u + k, (int)((keys >> k) & 1u));
     for (b = 0; b < NB; b++) {
         int on = (b == B_OCTDN && set.oct < 0) || (b == B_OCTUP && set.oct > 0) || (b == B_HOME && voices_held()) ||
-                 (b == B_FX && ui.page == PG_FX) || (b == B_LFO && (ui.page == PG_LFO || set.lfo_rate));
+                 (b == B_FX && ui.page == PG_FX) || (b == B_LFO && (ui.page == PG_LFO || set.lfo_rate)) ||
+                 (b == B_SCL && (ui.page == PG_SCL || wlfo_on(W_SINE) || wlfo_on(W_TRI))) ||
+                 (b == B_ENV && (ui.page == PG_ENV || wlfo_on(W_SAW) || wlfo_on(W_SQUARE)));
         fm1_led_key(panel.btn[b], on);
     }
 }

@@ -48,9 +48,7 @@ static struct {
     voice_t v[NV];
     uint32_t seq;
     int32_t f_ic1[2], f_ic2[2];  /* the filter's states, left and right */
-    uint32_t lfo_ph;             /* the filter LFO's phase, Q32 */
-    uint16_t lfo_from, lfo_to;   /* RANDOM: the value at the cycle's start and its end, 0..65535 */
-    uint32_t rng;
+    lfo_t flfo;                  /* the filter LFO (lfo.c) */
     int32_t g_last;              /* the master gain of the last block, Q8 */
     uint8_t cur;                 /* the comb buffer the voices read */
     uint8_t rq_tail;             /* ISR: the next request to take */
@@ -71,16 +69,16 @@ static int16_t snd_comb[2][WT_MIPS][WT_N] __attribute__((section(".pool")));   /
 
 
 /* ------------------------------------------------------- main-loop side --- */
-/* the four waves summed into one table per mip, in the buffer the ISR is not reading; the gains add up to at most
- * 100 % (a mix above that is scaled down, so turning a second wave up never clips) */
-static void snd_mix_build(uint32_t buf, const uint8_t *mix)
+/* the four waves summed into one table per mip, in the buffer the ISR is not reading; the levels (0..65535 = 0..100 %)
+ * add up to at most 100 % (a mix above that is scaled down, so turning a second wave up never clips) */
+static void snd_mix_build(uint32_t buf, const uint16_t *lv)
 {
     int32_t g[NWAVES];
     uint32_t w, m, i, sum = 0;
     for (w = 0; w < NWAVES; w++)
-        sum += mix[w];
+        sum += lv[w];
     for (w = 0; w < NWAVES; w++)                 /* Q15 */
-        g[w] = (int32_t)((uint32_t)mix[w] * 32768u / (sum > 100u ? sum : 100u));
+        g[w] = (int32_t)((uint32_t)lv[w] * 32768u / (sum > 65535u ? sum : 65535u));
     for (m = 0; m < WT_MIPS; m++)
         for (i = 0; i < WT_N; i++) {
             int32_t s = 0;
@@ -91,23 +89,42 @@ static void snd_mix_build(uint32_t buf, const uint8_t *mix)
         }
 }
 
+/* the waves' levels now: a knob's (0..100 %), or its LFO's whole range while that runs (main loop: advanced by the
+ * time since the last frame) */
+static lfo_t snd_wlfo[NWAVES];
+static uint16_t snd_level[NWAVES];               /* what the last build used (the screen, the tests) */
+
+static void snd_levels(uint16_t *lv)
+{
+    static uint32_t last_ms;
+    uint32_t w, dt = fm1_ms - last_ms, samples;
+    last_ms = fm1_ms;
+    samples = (dt > 1000u ? 1000u : dt) * (FS / 1000u) + (dt > 1000u ? 1000u : dt) / 10u;   /* 44.1 a ms */
+    for (w = 0; w < NWAVES; w++)
+        lv[w] = set.wlfo_rate[w] && set.wlfo_rate[w] <= BEAT_MAX
+                    ? (uint16_t)lfo_step(&snd_wlfo[w], set.wlfo_rate[w], set.wlfo_shape[w], samples)
+                    : (uint16_t)((uint32_t)(set.mix[w] > MIX_MAX ? MIX_MAX : set.mix[w]) * 65535u / MIX_MAX);
+}
+
 /* a new mix: built into the free buffer and handed over (at most one hand-over in flight); 1 = done or nothing to do,
  * 0 = the last one is not taken yet (call again next frame) */
 static int snd_mix_update(void)
 {
-    static uint8_t last[NWAVES], built;
+    static uint8_t built;
+    uint16_t lv[NWAVES];
     uint32_t w, b;
     int same = built;
+    if (snd.comb_req)                            /* (the LFOs wait too: their next frame catches up) */
+        return 0;
+    snd_levels(lv);
     for (w = 0; w < NWAVES; w++)
-        same &= last[w] == set.mix[w];
+        same &= snd_level[w] == lv[w];
     if (same)
         return 1;
-    if (snd.comb_req)
-        return 0;
     b = built ? 1u - snd.cur : 0u;               /* boot: buffer 0, before the audio starts */
-    snd_mix_build(b, set.mix);
+    snd_mix_build(b, lv);
     for (w = 0; w < NWAVES; w++)
-        last[w] = set.mix[w];
+        snd_level[w] = lv[w];
     if (!built) {
         snd.cur = (uint8_t)b;
         built = 1;
@@ -297,31 +314,9 @@ static __attribute__((noinline)) void snd_filter(int32_t *x, uint32_t n, uint32_
  * the coefficients between the two nearest entries (the scale is exponential in Hz: a straight line is a smooth sweep) */
 static __attribute__((noinline)) void snd_lfo_coef(int32_t *a, uint32_t n)
 {
-    uint32_t ph = snd.lfo_ph, p, k, m;
+    uint32_t k, m;
     int32_t u, pos, lo = set.lfo_lo, hi = set.lfo_hi, f;
-    snd.lfo_ph = ph + RATE_INC[set.lfo_rate] * n;
-    p = snd.lfo_ph >> 16;
-    switch (set.lfo_shape) {
-    case LFO_TRI:                                /* LOW at the cycle's start, HIGH half way */
-        u = (int32_t)(p < 32768u ? 2u * p : 2u * (65535u - p));
-        break;
-    case LFO_RANDOM:                             /* a new point every cycle, a straight line to it */
-        if (snd.lfo_ph < ph) {
-            uint32_t x = snd.rng ? snd.rng : 0x2545F491u;
-            x ^= x << 13;
-            x ^= x >> 17;
-            x ^= x << 5;
-            snd.rng = x;
-            snd.lfo_from = snd.lfo_to;
-            snd.lfo_to = (uint16_t)(x >> 16);
-        }
-        u = snd.lfo_from + (int32_t)(((int64_t)snd.lfo_to - snd.lfo_from) * p >> 16);   /* (16 x 16 bits: 64) */
-        break;
-    default:                                     /* SINE: from the middle, up first */
-        u = 32768 + (WT[W_SINE][0][snd.lfo_ph >> (32u - WT_BITS)] * 34493 >> 15);
-        break;
-    }
-    u = u < 0 ? 0 : u > 65535 ? 65535 : u;
+    u = (int32_t)lfo_step(&snd.flfo, set.lfo_rate, set.lfo_shape, n);
     lo = lo > FILT_OPEN ? FILT_OPEN : lo;
     hi = hi > FILT_OPEN ? FILT_OPEN : hi;
     pos = (lo << 8) + (int32_t)(((int64_t)(hi - lo) * u) >> 8);   /* 1/256 steps of the scale */

@@ -29,6 +29,7 @@ keys do not mean anything here: in 13EDO there are 13 notes to the octave, not 1
 | **OCT− / OCT+** | New drones an octave lower / higher (±2); latched drones keep their pitch |
 | **FX** | The reverb page: KNOB 1–4 become REVERB level, DECAY, TONE (dark … bright), PRE-delay (0–250 ms); FX again: back to the wave mix |
 | **LFO** | The filter LFO page: KNOB 1–4 become RATE (OFF, 0.01–4 Hz, the steps of BEAT), LOW and HIGH (the sweep's ends; HIGH below LOW sweeps downwards), SHAPE (sine, triangle, random); LFO again: back to the wave mix. The LFO LED stays lit while the LFO runs |
+| **SCL** / **ENV** | The waves' LFOs: SCL for SINE and TRI, ENV for SAW and SQUARE; KNOB 1 and 3 their RATE (OFF, 0.01–4 Hz), KNOB 2 and 4 their SHAPE (sine, triangle, random). A running LFO sweeps its wave over the whole 0–100 % (the mix page shows LFO); OFF gives the knob's level back. Again: back to the wave mix. The LED stays lit while one of its LFOs runs |
 | **HOME** | All drones off (they fade out) |
 | **SAVE** | Tap: keep the settings. Hold: the defaults (not saved until the next tap) |
 | **MASTER** | Output level |

@@ -5,6 +5,7 @@
  * (app.h) and the parts, in dependency order:
  *   data.c    the settings and their record; the generated tables (tools/gen_thirteen.py)
  *   reverb.c  the plate reverb (Dattorro)
+ *   lfo.c     the LFOs: the filter's sweep, the four waves' levels
  *   sound.c   the audio ISR: 27 three-oscillator drone voices, the wave mix, the low-pass, the reverb, the limiter
  *   ui.c      the panel: keys, encoders, buttons, LEDs, the screen */
 #ifndef APP_NAME
@@ -17,6 +18,7 @@
 
 #include "data.c"
 #include "reverb.c"
+#include "lfo.c"
 #include "sound.c"
 #include "ui.c"
 

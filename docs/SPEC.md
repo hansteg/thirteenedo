@@ -23,7 +23,9 @@ square) for all voices, a shared low-pass, a plate reverb, long fades.
 | HOME | All drones off (fade out); its LED is lit while any drone is latched |
 | SAVE | Tap: save the settings. Hold 0.5 s: the defaults (not saved) |
 | MASTER | Output level |
-| SCL, ENV, EDIT, GLO, ARP, SEQ, PLAY, REC | Unused |
+| SCL | Toggles the SINE and TRI LFO page: KNOB 1 SINE RATE, KNOB 2 SINE SHAPE, KNOB 3 TRI RATE, KNOB 4 TRI SHAPE (rates: OFF and BEAT's; shapes: SINE, TRIANGLE, RANDOM). LED lit on the page and while either runs |
+| ENV | The same for SAW and SQUARE |
+| EDIT, GLO, ARP, SEQ, PLAY, REC | Unused |
 | OCT− + OCT+ held 5 s | Reserved by the platform (boot mode, recovery) |
 
 ## The screen
@@ -34,7 +36,8 @@ square) for all voices, a shared low-pass, a plate reverb, long fades.
   any octave); dark amber: one still fading out; hollow: none. In the middle: the last step played and its frequency.
 - **Values** (right): FADE, BEAT, FILTER, with the encoder that sets each (FILTER: LFO while the LFO runs).
 - **Mix** (lower): four bars, SINE, TRI, SAW, SQUARE, with their percentages; on the FX page REVERB, DECAY, TONE,
-  PRE; on the LFO page RATE, LOW, HIGH, SHAPE (an amber rule above them).
+  PRE; on the LFO page RATE, LOW, HIGH, SHAPE; on the SCL and ENV pages the waves' rates and shapes (an amber rule above
+  them). On the mix page a wave whose LFO runs shows LFO and a full dark-amber bar.
 - **Status strip** (bottom): a short hint, or a message (SAVED, ALL OFF, the ninth drone taking the oldest).
 
 ## The sound
@@ -53,6 +56,11 @@ square) for all voices, a shared low-pass, a plate reverb, long fades.
   in 12 ms, at most one every 150 ms; the status strip says so.
 - Stereo: the voices alternate left and right of the centre, wider for later voices (equal power).
 - The filter: a zero-delay-feedback state-variable low-pass, 12 dB/octave, Q 0.707, one per channel.
+- The LFOs (lfo.c, one oscillator for all five): SINE starts in the middle going up, TRIANGLE at its low end, RANDOM
+  draws a new point each cycle and moves to it in a straight line.
+- The waves' LFOs run in the main loop: each frame (~16 ms) the four levels (a knob's, or its LFO's 0..100 %) are summed
+  into a new table and handed over (a running LFO rebuilds it every frame). Fast rates may step audibly (a level moves
+  at most ~13 % a frame at 4 Hz).
 - The filter LFO: SINE starts in the middle going up, TRIANGLE at LOW, RANDOM draws a new point each cycle and moves
   to it in a straight line. Once a block the cutoff's place on the PRESETS scale (in 1/256 steps) is computed and the
   filter's coefficients interpolated between the two nearest entries: a smooth exponential sweep, no zipper.
@@ -69,7 +77,8 @@ version 2) the reverb's four values appended. Loaded at power-on over the defaul
 filter OPEN, octave 0, reverb 30 %, decay 70, tone 60, pre-delay 20 ms); every value checked; a v0.1/v0.2 record keeps
 its values and gets the reverb's defaults. From v0.4 (record version 3) the LFO's four values appended (defaults: OFF,
 low 30, high 80, sine); BEAT is an index into the rate table, a record of version 1 or 2 has it converted from 0.05 Hz
-steps to the nearest rate. Latched drones are
+steps to the nearest rate. From v0.5 (record version 4) the waves' LFOs, four rates and four shapes (defaults: OFF,
+sine). Latched drones are
 not stored.
 
 ## MIDI
@@ -88,4 +97,5 @@ None in v0.1: MIDI in is read and dropped, nothing is sent.
 2. v0.2: 27 voices, the CPU load on the screen, load shedding, the soft limiter.
 3. v0.3: three oscillators per voice, the plate reverb on the FX page.
 4. v0.4: BEAT from 0.01 Hz, the filter LFO on the LFO page.
-5. Hardware check: levels, the CPU load with every key latched and the filter on, the feel of the encoders.
+5. v0.5: an LFO on each wave's level (SCL, ENV pages).
+6. Hardware check: levels, the CPU load with every key latched and the filter on, the feel of the encoders.
