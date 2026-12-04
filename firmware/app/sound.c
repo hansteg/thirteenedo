@@ -2,11 +2,12 @@
  * Copyright (C) 2026 Hans Tammen */
 /* The audio ISR (docs/SPEC.md "The sound"): 27 latched drone voices (NV, one for every key) in 13EDO around C4 = 261.63 Hz.
  *
- * Each voice is a pair of twins: two interpolating wavetable oscillators a beat apart (f - b/2 and f + b/2, b from
- * ALGORITHM), so every drone beats at the same rate whatever its pitch. Both read the same table: the wave mix
- * (KNOB 1..4) summed once in the main loop into one band-limited table per mip level (snd_mix_build), double-buffered
- * and handed to the ISR at a block's start, so the mix costs nothing per sample. A voice picks its mip from its upper
- * twin's increment (no harmonic of the table above 19 kHz for any pitch it plays).
+ * Each voice is three interpolating wavetable oscillators at f - b, f and f + b (b from ALGORITHM): the centre on the
+ * 13EDO pitch, the outer two around it, so every drone swells b times a second (with a smaller ripple at 2b between)
+ * whatever its pitch; at b = 0 the three coincide. All three read the same table: the wave mix (KNOB 1..4) summed
+ * once in the main loop into one band-limited table per mip level (snd_mix_build), double-buffered and handed to the
+ * ISR at a block's start, so the mix costs nothing per sample. A voice picks its mip from its upper oscillator's
+ * increment (no harmonic of the table above 19 kHz for any pitch it plays).
  *
  * The envelope is linear in Q24 (0 .. ENV_ONE), squared for the gain (a straight line in amplitude fades too fast at
  * the end; its square sounds even), interpolated across the block. Fades in and out take FADE_MS[set.fade] from
@@ -15,7 +16,7 @@
  * releases the oldest drone in STEAL_MS.
  *
  * Voices are spread across the stereo field (PAN_*), then the shared low-pass (a zero-delay-feedback state-variable
- * filter, 12 dB, Q 0.707, one per channel; bypassed when open), the level (MASTER pot) and the soft limiter (SOFT:
+ * filter, 12 dB, Q 0.707, one per channel; bypassed when open), the plate reverb (reverb.c), the level (MASTER pot) and the soft limiter (SOFT:
  * straight up to half scale, then a tanh knee): a dense cluster saturates gently instead of clipping.
  *
  * Main loop -> ISR: a ring of toggle requests (a step to latch or release, CMD_ALL_OFF), stop_req, comb_req, gain_q8.
@@ -27,10 +28,11 @@
 #define CMD_ALL_OFF 100
 #define CMD_SHED 101
 #define RQ_N 32u                 /* requests between two blocks: a glissando over every key fits */
-#define BEAT_INC_PER_STEP 2435u  /* half of 0.05 Hz as an increment: 0.025 x 2^32 / 44100 */
+#define BEAT_INC_PER_STEP 4870u  /* 0.05 Hz as an increment: 0.05 x 2^32 / 44100 */
+#define THIRD_Q15 10923          /* 1/3: the three oscillators' average */
 
 typedef struct {
-    uint32_t ph[2];              /* the twins' phases, Q32 */
+    uint32_t ph[3];              /* the oscillators' phases (f - b, f, f + b), Q32 */
     uint32_t inc;                /* the pitch's increment (STEP_INC) */
     int32_t env;                 /* Q24 */
     int32_t gprev;               /* the gain at the end of the last block, Q15 */
@@ -127,8 +129,7 @@ static __attribute__((noinline)) void voice_start(uint32_t j, int32_t id)   /* a
     voice_t *v = &snd.v[j];
     v->id = (int8_t)id;
     v->inc = STEP_INC[id - STEP_LO];
-    v->ph[0] = 0;
-    v->ph[1] = 0x40000000u;                      /* the twins a quarter apart: no doubled attack transient */
+    v->ph[0] = v->ph[1] = v->ph[2] = 0;          /* in phase: at BEAT OFF the three are one tone */
     v->env = 0;
     v->gprev = 0;
     v->held = 1;
@@ -220,6 +221,7 @@ static __attribute__((noinline)) void snd_silence(void)
         snd.pub_state[j] = snd.pub_lvl[j] = 0;
     }
     snd.f_ic1[0] = snd.f_ic1[1] = snd.f_ic2[0] = snd.f_ic2[1] = 0;
+    rv_clear();
     snd.rq_tail = snd.rq_head;                   /* requests made before the stop are void */
 }
 
@@ -318,7 +320,7 @@ static void app_audio(int32_t *out, uint32_t n)
     dh = (uint32_t)(set.beat <= BEAT_MAX ? set.beat : BEAT_MAX) * BEAT_INC_PER_STEP;
     for (j = 0; j < NV; j++) {
         voice_t *v = &snd.v[j];
-        uint32_t inc0, inc1, m, ph0, ph1;
+        uint32_t inc0, inc1, inc2, m, ph0, ph1, ph2;
         int32_t e15, g, gt, dg, gl, gr;
         const int16_t *t;
         snd_control(v, j, step);
@@ -327,8 +329,9 @@ static void app_audio(int32_t *out, uint32_t n)
         if (!g && !v->gprev)
             continue;
         inc0 = v->inc - dh;
-        inc1 = v->inc + dh;
-        for (m = 0; m < WT_MIPS - 1u && MIP_TOP_INC[m] < inc1; m++)
+        inc1 = v->inc;
+        inc2 = v->inc + dh;
+        for (m = 0; m < WT_MIPS - 1u && MIP_TOP_INC[m] < inc2; m++)
             ;
         t = snd_comb[snd.cur][m];
         gt = g;
@@ -338,26 +341,31 @@ static void app_audio(int32_t *out, uint32_t n)
         gr = PAN_R[j];
         ph0 = v->ph[0];
         ph1 = v->ph[1];
+        ph2 = v->ph[2];
+#define WT_READ(ph) ({ uint32_t q_ = (ph) >> (32u - WT_BITS); int32_t a_ = t[q_], b_ = t[(q_ + 1u) & (WT_N - 1u)]; \
+                       a_ + (((b_ - a_) * (int32_t)(((ph) >> (16u - WT_BITS)) & 0xFFFFu)) >> 16); })
         for (i = 0; i < n; i++) {
-            uint32_t p0 = ph0 >> (32u - WT_BITS), p1 = ph1 >> (32u - WT_BITS);
-            int32_t a = t[p0], b = t[(p0 + 1u) & (WT_N - 1u)], c = t[p1], d = t[(p1 + 1u) & (WT_N - 1u)], s;
-            s = a + (((b - a) * (int32_t)((ph0 >> (16u - WT_BITS)) & 0xFFFFu)) >> 16);
-            s += c + (((d - c) * (int32_t)((ph1 >> (16u - WT_BITS)) & 0xFFFFu)) >> 16);
+            int32_t s = WT_READ(ph0) + WT_READ(ph1) + WT_READ(ph2);
             ph0 += inc0;
             ph1 += inc1;
+            ph2 += inc2;
             g += dg;
-            s = (s >> 1) * g >> 15;              /* the twins' average, then the gain */
+            s = (s * THIRD_Q15 >> 15) * g >> 15; /* the three's average, then the gain */
             l[i] += s * gl >> 15;
             r[i] += s * gr >> 15;
         }
+#undef WT_READ
         v->ph[0] = ph0;
         v->ph[1] = ph1;
+        v->ph[2] = ph2;
         v->gprev = gt;                           /* (the ramp's rounding never accumulates) */
     }
     if (set.filter < FILT_OPEN) {
         snd_filter(l, n, 0, FILT_A[set.filter]);
         snd_filter(r, n, 1, FILT_A[set.filter]);
     }
+    rv_render(l, r, l, r, n, (int32_t)(set.rv_level <= 100u ? set.rv_level : 100u) * 256 / 100, set.rv_decay,
+              set.rv_tone, set.rv_pre);          /* always running: its tail stays continuous when the level moves */
     g0 = snd.g_last;
     g1 = snd.gain_q8;
     snd.g_last = g1;

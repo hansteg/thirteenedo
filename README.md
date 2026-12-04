@@ -2,8 +2,8 @@
 
 A latching drone machine in **13EDO** (13 equal divisions of the octave) for the **M-VAVE FM-1** pocket synthesizer.
 Tap a key and its drone fades in and keeps sounding; tap it again and it fades out. Up to 27 drones at once, one for
-every key, each a pair of slightly detuned twins that beat slowly against each other, with a four-wave mix, a low-pass and fades
-from a tenth of a second to a minute.
+every key, each three oscillators that beat slowly against each other, with a four-wave mix, a low-pass, a plate
+reverb and fades from a tenth of a second to a minute.
 
 Custom firmware, version 0.1. The full description: [docs/SPEC.md](docs/SPEC.md).
 
@@ -24,9 +24,10 @@ keys do not mean anything here: in 13EDO there are 13 notes to the octave, not 1
 | **Keys** | Tap: the drone latches (fades in). Tap again: it fades out. A key lights while its drone is latched |
 | **KNOB 1, 2, 3, 4** | The wave mix: sine, triangle, sawtooth, square, 0–100 % each (above 100 % in all, scaled down: no clipping) |
 | **SELECT** | Fade time, in and out: 0.10 s … 60 s |
-| **ALGORITHM** | Beating: the twins' distance, 0–4 Hz (the same beat rate at every pitch) |
+| **ALGORITHM** | Beating, 0–4 Hz: each drone's three oscillators sit at f − b, f, f + b, so it swells b times a second (with a smaller ripple between), at every pitch alike |
 | **PRESETS** | Low-pass filter, 40 Hz … 20 kHz, or OPEN |
 | **OCT− / OCT+** | New drones an octave lower / higher (±2); latched drones keep their pitch |
+| **FX** | The reverb page: KNOB 1–4 become REVERB level, DECAY, TONE (dark … bright), PRE-delay (0–250 ms); FX again: back to the wave mix |
 | **HOME** | All drones off (they fade out) |
 | **SAVE** | Tap: keep the settings. Hold: the defaults (not saved until the next tap) |
 | **MASTER** | Output level |

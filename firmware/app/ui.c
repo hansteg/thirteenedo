@@ -35,6 +35,7 @@ static struct {
     const char *msg;
     uint32_t msg_until;
     int8_t saved;                /* the last SAVE: 1 saved, -1 failed (the tests) */
+    uint8_t fx;                  /* the lower area and KNOB 1..4: 0 the wave mix, 1 the reverb (FX toggles) */
     int8_t last_id;              /* the last step a key toggled (the circle's centre) */
     uint8_t touched;             /* a key was played since boot */
     uint32_t frames;
@@ -151,20 +152,33 @@ static void draw_params(void)                    /* x 120..240: fade, beating, f
     cv_blit(120, TOP_Y);
 }
 
-static void draw_mix(void)                       /* the four waves: KNOB 1..4 */
+static const char *const RV_NAME[4] = {"REVERB", "DECAY", "TONE", "PRE"};
+
+static uint32_t knob_val(uint32_t k, uint32_t *max)   /* KNOB k's value on the page shown, and its range */
 {
-    char b[8];
-    uint32_t w;
+    if (!ui.fx) {
+        *max = MIX_MAX;
+        return set.mix[k];
+    }
+    *max = k == 3u ? RV_PRE_MAX : 100u;
+    return k == 0u ? set.rv_level : k == 1u ? set.rv_decay : k == 2u ? set.rv_tone : set.rv_pre;
+}
+
+static void draw_mix(void)                       /* KNOB 1..4: the four waves, or the reverb (FX) */
+{
+    char b[12];
+    uint32_t k, v, max;
     cv_begin(240, MIX_H, C_BG);
-    cv_rect(6, 0, 228, 1, C_DIM);
-    for (w = 0; w < NWAVES; w++) {
-        int32_t y = 5 + (int32_t)w * 17, bw = 132;
-        cv_text_on(6, y + 1, &AF_S, WAVE_NAME[w], C_MID, C_BG);
+    cv_rect(6, 0, 228, 1, ui.fx ? C_ACC : C_DIM);
+    for (k = 0; k < 4u; k++) {
+        int32_t y = 5 + (int32_t)k * 17, bw = 132;
+        v = knob_val(k, &max);
+        cv_text_on(6, y + 1, &AF_S, ui.fx ? RV_NAME[k] : WAVE_NAME[k], C_MID, C_BG);
         cv_rect(62, y + 4, bw, 8, C_SURF);
-        if (set.mix[w])
-            cv_rect(62, y + 4, 1 + (bw - 1) * set.mix[w] / MIX_MAX, 8, C_ACC);
-        fmt_int(b, set.mix[w]);
-        str_cpy(b + str_len(b), " %", 3);
+        if (v)
+            cv_rect(62, y + 4, 1 + (bw - 1) * (int32_t)v / (int32_t)max, 8, C_ACC);
+        fmt_int(b, (int32_t)v);
+        str_cpy(b + str_len(b), ui.fx && k == 3u ? " ms" : " %", 4);
         cv_text_r(234, y + 1, &AF_S, b, C_TEXT, C_BG);
     }
     cv_blit(0, MIX_Y);
@@ -176,7 +190,8 @@ static void draw_status(void)
     if (msg_on())
         cv_text_in(0, 2, 240, &AF_S, ui.msg, C_ACC, C_SURF);
     else
-        cv_text_in(0, 2, 240, &AF_S, "KEYS: LATCH   HOME: ALL OFF", C_MID, C_SURF);
+        cv_text_in(0, 2, 240, &AF_S, ui.fx ? "KNOBS: REVERB   FX: BACK TO WAVES" : "KEYS: LATCH   HOME: ALL OFF   FX: REVERB",
+                   C_MID, C_SURF);
     cv_blit(0, STATUS_Y);
 }
 
@@ -200,11 +215,15 @@ static uint32_t sig_area(uint32_t a)
         h = fnv(h, set.filter);
         break;
     case A_MIX:
-        for (w = 0; w < NWAVES; w++)
-            h = fnv(h, set.mix[w]);
+        h = fnv(h, ui.fx);
+        for (w = 0; w < 4u; w++) {
+            uint32_t max;
+            h = fnv(h, knob_val(w, &max));
+        }
         break;
     default:
         h = fnv(h, msg_on() ? (uint32_t)(uintptr_t)ui.msg : 0u);
+        h = fnv(h, ui.fx);
         break;
     }
     return h;
@@ -240,9 +259,20 @@ static void ui_knobs(void)
         set.beat = (uint8_t)clampi(set.beat + s, 0, BEAT_MAX);
     if ((s = panel_enc(EN_PRESET)) != 0)
         set.filter = (uint8_t)clampi(set.filter + s, 0, FILT_OPEN);
-    for (k = 0; k < NWAVES; k++)
-        if ((s = panel_enc(EN_K1 + k)) != 0)
+    for (k = 0; k < 4u; k++) {
+        if ((s = panel_enc(EN_K1 + k)) == 0)
+            continue;
+        if (!ui.fx)
             set.mix[k] = (uint8_t)clampi(set.mix[k] + s * MIX_STEP, 0, MIX_MAX);
+        else if (k == 0u)
+            set.rv_level = (uint8_t)clampi(set.rv_level + s * 2, 0, 100);
+        else if (k == 1u)
+            set.rv_decay = (uint8_t)clampi(set.rv_decay + s * 2, 0, 100);
+        else if (k == 2u)
+            set.rv_tone = (uint8_t)clampi(set.rv_tone + s * 2, 0, 100);
+        else
+            set.rv_pre = (uint8_t)clampi(set.rv_pre + s * RV_PRE_STEP, 0, RV_PRE_MAX);
+    }
 }
 
 static void ui_keys(void)                        /* a key pressed: its step latches, or lets go */
@@ -279,6 +309,9 @@ static void ui_buttons(void)
             case B_HOME:
                 snd_request(CMD_ALL_OFF);
                 msg("ALL OFF");
+                break;
+            case B_FX:
+                ui.fx = !ui.fx;
                 break;
             case B_OCTDN:
             case B_OCTUP:
@@ -332,7 +365,8 @@ static void ui_leds(void)                        /* the keys whose step is latch
     for (k = 0; k < 27u; k++)
         fm1_led_key(14u + k, (int)((keys >> k) & 1u));
     for (b = 0; b < NB; b++) {
-        int on = (b == B_OCTDN && set.oct < 0) || (b == B_OCTUP && set.oct > 0) || (b == B_HOME && voices_held());
+        int on = (b == B_OCTDN && set.oct < 0) || (b == B_OCTUP && set.oct > 0) || (b == B_HOME && voices_held()) ||
+                 (b == B_FX && ui.fx);
         fm1_led_key(panel.btn[b], on);
     }
 }

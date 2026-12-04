@@ -4,7 +4,8 @@
 /* Thirteen: a latching drone machine in 13EDO around C4 = 261.63 Hz (docs/SPEC.md). The app contract's hooks
  * (app.h) and the parts, in dependency order:
  *   data.c    the settings and their record; the generated tables (tools/gen_thirteen.py)
- *   sound.c   the audio ISR: eight twin-oscillator drone voices, the wave mix, the low-pass
+ *   reverb.c  the plate reverb (Dattorro)
+ *   sound.c   the audio ISR: 27 three-oscillator drone voices, the wave mix, the low-pass, the reverb, the limiter
  *   ui.c      the panel: keys, encoders, buttons, LEDs, the screen */
 #ifndef APP_NAME
 #define APP_NAME "THIRTEEN"
@@ -15,6 +16,7 @@
 #define APP_ID 0x7A13ED0Fu       /* this app's records in the store: another firmware's data reads as empty */
 
 #include "data.c"
+#include "reverb.c"
 #include "sound.c"
 #include "ui.c"
 

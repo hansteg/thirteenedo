@@ -51,6 +51,12 @@ render(44100 / N * 5);                       // 5 s of audio with the main loop,
 const rt = 5000 / (performance.now() - t0);
 ok(rt > 20, `5 s rendered at ${rt.toFixed(0)}x real time (> 20x)`);
 
+ex.web_buttons(1 << 0);                      // FX: the reverb page; KNOB 1 to 0 (the check below wants silence)
+render(20);
+ex.web_buttons(0);
+render(20);
+ex.web_enc(3, -60);
+render(20);
 ex.web_buttons(1 << 6);                      // HOME: all off
 render(20);
 ex.web_buttons(0);

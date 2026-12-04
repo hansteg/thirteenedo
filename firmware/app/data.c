@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 Hans Tammen */
-/* Thirteen's settings (docs/SPEC.md "What is stored"): the wave mix, the fade time, the beating, the filter and the
- * octave, one record in store slot SET_SLOT. The generated tables (tools/gen_thirteen.py: the band-limited waves, the
+/* Thirteen's settings (docs/SPEC.md "What is stored"): the wave mix, the fade time, the beating, the filter, the
+ * octave and the reverb, one record in store slot SET_SLOT. The generated tables (tools/gen_thirteen.py: the band-limited waves, the
  * 13EDO steps, the filter's coefficients, the fade times, the circle) come in here too, for everything below. */
 #include "thirteen_data.h"
 
@@ -15,14 +15,21 @@ typedef struct {
     uint8_t beat;                /* ALGORITHM: the twins' beating, 0.05 Hz steps: 0..BEAT_MAX = 0.00..4.00 Hz */
     uint8_t filter;              /* PRESETS: the low-pass, 0..100 (FILT_HZ; 100 = open) */
     int8_t oct;                  /* OCT- / OCT+: -2..+2 13EDO octaves for new drones */
+    /* SET_VER 2 (v0.3): the reverb, KNOB 1..4 on the FX page */
+    uint8_t rv_level;            /* 0..100 % */
+    uint8_t rv_decay;            /* 0..100 (0.30 .. 0.97 in the tank) */
+    uint8_t rv_tone;             /* 0..100: dark .. bright (the tank's damping) */
+    uint8_t rv_pre;              /* pre-delay, 0..RV_PRE_MAX ms */
 } settings_t;
 
-#define SET_VER 1u
+#define SET_VER 2u               /* 1: v0.1..v0.2 (no reverb: a short record, the reverb's defaults) */
 #define SET_SLOT 34u             /* clear of Solinaesque (0..32) and Looching 2026 (35) on a shared unit */
 #define MIX_MAX 100
 #define BEAT_MAX 80
 #define FILT_OPEN 100
 #define OCT_MAX 2
+#define RV_PRE_MAX 250
+#define RV_PRE_STEP 5            /* ms a detent */
 
 static settings_t set;
 
@@ -37,6 +44,10 @@ static void set_defaults(void)                   /* a pure sine drone, 4 s fades
     set.beat = 10;
     set.filter = FILT_OPEN;
     set.oct = 0;
+    set.rv_level = 30;
+    set.rv_decay = 70;
+    set.rv_tone = 60;
+    set.rv_pre = 20;
 }
 
 static void set_clamp(void)                      /* never trust what was stored (another version, a damaged copy) */
@@ -54,6 +65,14 @@ static void set_clamp(void)                      /* never trust what was stored 
         set.filter = FILT_OPEN;
     if (set.oct > OCT_MAX || set.oct < -OCT_MAX)
         set.oct = 0;
+    if (set.rv_level > 100)
+        set.rv_level = 100;
+    if (set.rv_decay > 100)
+        set.rv_decay = 100;
+    if (set.rv_tone > 100)
+        set.rv_tone = 100;
+    if (set.rv_pre > RV_PRE_MAX)
+        set.rv_pre = RV_PRE_MAX;
 }
 
 static void data_load(void)                      /* defaults, then the record over them */

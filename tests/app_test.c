@@ -50,7 +50,7 @@ static void lint(const char *what)
 }
 
 #define SEC 44100u
-static int32_t buf[2 * 4 * SEC];                 /* up to 4 s, stereo */
+static int32_t buf[2 * (4 * SEC + CTL)];         /* up to 4 s, stereo (+ a block: render rounds up to whole blocks) */
 
 static void render(uint32_t n)                   /* n frames (a multiple of CTL), the main loop every ~16 ms */
 {
@@ -123,6 +123,7 @@ static void quiet(void)                          /* every voice gone, the settin
     set_defaults();
     set.beat = 0;
     set.fade = 0;                                /* 0.1 s: the tests do not wait */
+    set.rv_level = 0;                            /* dry: the pitch and silence checks (the reverb has its own) */
     host_frame();
     render(CTL * 4u);
 }
@@ -406,6 +407,81 @@ static void sound(void)
     check("app_audio_stop: silent at once, nothing latched", peak(0, CTL) == 0 && held() == 0u);
 }
 
+/* ---------------------------------------------------------------- reverb --- */
+static void reverb(void)
+{
+    int32_t tail, later;
+    quiet();
+    press(B_FX);
+    check("FX: the reverb page (its LED lit)", ui.fx == 1u && host_led[panel.btn[B_FX]]);
+    host_turn(EN_K1, 20);
+    host_turn(EN_K2, -10);
+    host_turn(EN_K3, 99);
+    host_turn(EN_K4, 6);
+    host_frame();
+    check("FX page: KNOB 1..4 set level 40, decay 50, tone 100, pre-delay 50 ms",
+          set.rv_level == 40u && set.rv_decay == 50u && set.rv_tone == 100u && set.rv_pre == 50u);
+    check("FX page: the wave mix untouched", set.mix[W_SINE] == 100u && set.mix[W_SAW] == 0u);
+    lint("layout lint: the reverb page");
+    host_png("build/shots/reverb.png");
+    host_turn(EN_K4, 999);
+    host_frame();
+    check("FX page: pre-delay clamped at 250 ms", set.rv_pre == RV_PRE_MAX);
+    lint("layout lint: 250 ms");
+    set.rv_pre = 20;
+    press(B_FX);
+    check("FX again: back to the waves (LED dark)", ui.fx == 0u && !host_led[panel.btn[B_FX]]);
+
+    set.rv_decay = 70;
+    set.rv_tone = 60;
+    host_frame();
+    key(13);
+    render(SEC);
+    key(13);                                     /* 0.1 s fade: the dry drone gone well before 0.3 s */
+    render(SEC / 2u);
+    tail = peak(SEC * 3u / 10u, SEC / 5u);
+    check("reverb: a tail after the drone has gone", tail > 200);
+    {
+        uint32_t i, diff = 0;
+        for (i = SEC * 3u / 10u; i < SEC / 2u; i++)
+            diff += buf[2u * i] != buf[2u * i + 1u];
+        check("reverb: stereo (left and right differ)", diff > SEC / 10u);
+    }
+    render(SEC * 4u);
+    later = peak(SEC * 3u, SEC);
+    check("reverb, decay 70: the tail dies away (4 s later: < 1/20)", later < tail / 20);
+
+    /* the worst case: every key, all waves, the longest and brightest tail: no runaway */
+    {
+        uint32_t k;
+        int32_t p1, p2;
+        set.mix[W_TRI] = set.mix[W_SAW] = set.mix[W_SQUARE] = 100;
+        set.rv_level = 100;
+        set.rv_decay = 100;
+        set.rv_tone = 100;
+        host_frame();
+        render(CTL);
+        host_frame();
+        for (k = 0; k < 27u; k++) {
+            key(k);
+            render(CTL * 4u);
+        }
+        render(SEC * 3u);
+        check("27 drones, all waves, reverb full: below full scale", peak(0, SEC * 3u) < 32767);
+        press(B_HOME);
+        render(SEC * 2u);
+        p1 = peak(SEC, SEC);
+        render(SEC * 4u);
+        p2 = peak(SEC * 3u, SEC);
+        check("... after ALL OFF the longest tail still dies away (no runaway)", p2 < p1 && p1 > 0);
+    }
+    set.rv_level = 0;
+    host_frame();
+    render(SEC);
+    check("reverb level 0: exact silence (the tank still runs)", peak(0, SEC) == 0);
+    quiet();
+}
+
 /* ---------------------------------------------------------------- record --- */
 static void record(void)
 {
@@ -416,13 +492,14 @@ static void record(void)
     set.beat = 33;
     set.filter = 61;
     set.oct = -1;
+    set.rv_decay = 88;
     host_frame();
     press(B_SAVE);
     check("SAVE: saved", ui.saved == 1);
     set_defaults();
     data_load();
     check("power-on: the saved settings", set.mix[W_TRI] == 42u && set.fade == 15u && set.beat == 33u &&
-                                          set.filter == 61u && set.oct == -1);
+                                          set.filter == 61u && set.oct == -1 && set.rv_decay == 88u);
     host_press(B_SAVE, 1);
     frames(40);
     host_press(B_SAVE, 0);
@@ -440,6 +517,14 @@ static void record(void)
         store_save(SET_SLOT, 0x12345678u, &bad, sizeof bad);
         data_load();
         check("another app's record: the defaults", set.mix[W_SINE] == 100u && set.fade == 9u);
+        memset(&bad, 0, sizeof bad);             /* a v0.2 record: 9 bytes, no reverb */
+        bad.ver = 1;
+        bad.mix[W_SAW] = 55;
+        bad.oct = 1;
+        store_save(SET_SLOT, APP_ID, &bad, 9u);
+        data_load();
+        check("a v0.2 record (no reverb): its values, the reverb's defaults",
+              set.mix[W_SAW] == 55u && set.oct == 1 && set.rv_level == 30u && set.rv_decay == 70u && set.rv_pre == 20u);
     }
 }
 
@@ -449,6 +534,7 @@ int main(void)
         return 1;
     screen();
     sound();
+    reverb();
     record();
     printf(failed ? "app test FAILED (%d)\n" : "app test passed\n", failed);
     return failed != 0;
