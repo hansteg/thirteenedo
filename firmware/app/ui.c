@@ -24,6 +24,9 @@ enum { A_BAND, A_CIRCLE, A_PARAMS, A_MIX, A_STATUS, NAREAS };
 #define MSG_MS 1500u
 #define KEY_MID 13               /* the middle key (k = 13) is C4 at OCT 0: the 27 keys run C3 .. C4 .. C5 */
 #define MIX_STEP 2               /* % a detent */
+#define CPU_SHOW_MS 1000u        /* the band's CPU figure: the highest load of the last second */
+#define SHED_Q8 205              /* load shedding above 80 % (audio_cpu_q8 is /256, averaged over ~93 ms) ... */
+#define SHED_MS 150u             /* ... at most one drone every 150 ms (the average needs that long to follow) */
 
 static struct {
     uint32_t last_buttons, last_notes;
@@ -36,7 +39,9 @@ static struct {
     uint8_t touched;             /* a key was played since boot */
     uint32_t frames;
     int32_t master_q8;
-    uint32_t steals_seen;
+    uint32_t steals_seen, sheds_seen;
+    uint32_t cpu_peak, cpu_shown;  /* the load, % (the highest since cpu_at; what the band shows) */
+    uint32_t cpu_at, shed_at;
     uint32_t sig[NAREAS];
 } ui = {.master_q8 = 256};
 
@@ -92,8 +97,10 @@ static void draw_band(void)                      /* the name, the octave and the
     fmt_int(b + str_len(b), set.oct);
     str_cpy(b + str_len(b), "   ", 4);
     fmt_int(b + str_len(b), (int32_t)voices_held());
-    str_cpy(b + str_len(b), "/8", 3);
-    cv_text_r(234, 2, &AF_S, b, C_MID, C_SURF);
+    str_cpy(b + str_len(b), "/27   CPU ", 11);
+    fmt_int(b + str_len(b), (int32_t)ui.cpu_shown);
+    str_cpy(b + str_len(b), "%", 2);
+    cv_text_r(234, 2, &AF_S, b, ui.cpu_shown >= SHED_Q8 * 100u / 256u ? C_ACC : C_MID, C_SURF);
     cv_blit(0, 0);
 }
 
@@ -180,6 +187,7 @@ static uint32_t sig_area(uint32_t a)
     case A_BAND:
         h = fnv(h, (uint32_t)(int32_t)set.oct);
         h = fnv(h, voices_held());
+        h = fnv(h, ui.cpu_shown);
         break;
     case A_CIRCLE:
         h = fnv(h, held_mask());
@@ -290,7 +298,11 @@ static void ui_buttons(void)
     }
     if (snd.pub_steals != ui.steals_seen) {
         ui.steals_seen = snd.pub_steals;
-        msg("8 DRONES: THE OLDEST FADES");
+        msg("ALL VOICES BUSY: THE OLDEST FADES");
+    }
+    if (snd.pub_sheds != ui.sheds_seen) {
+        ui.sheds_seen = snd.pub_sheds;
+        msg("CPU FULL: THE OLDEST DRONE DROPPED");
     }
 }
 
@@ -325,9 +337,26 @@ static void ui_leds(void)                        /* the keys whose step is latch
     }
 }
 
+static void ui_cpu(void)                         /* the band's figure, and load shedding */
+{
+    uint32_t q = audio_cpu_q8, pct = q * 100u / 256u;
+    if (pct > ui.cpu_peak)
+        ui.cpu_peak = pct;
+    if (fm1_ms - ui.cpu_at >= CPU_SHOW_MS) {
+        ui.cpu_shown = ui.cpu_peak;
+        ui.cpu_peak = pct;
+        ui.cpu_at = fm1_ms;
+    }
+    if (q > SHED_Q8 && fm1_ms - ui.shed_at >= SHED_MS) {
+        ui.shed_at = fm1_ms;
+        snd_request(CMD_SHED);
+    }
+}
+
 static void ui_frame(void)
 {
     ui.frames++;
+    ui_cpu();
     ui_buttons();
     ui_keys();
     ui_knobs();

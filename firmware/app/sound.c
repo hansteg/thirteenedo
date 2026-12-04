@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 Hans Tammen */
-/* The audio ISR (docs/SPEC.md "The sound"): eight latched drone voices in 13EDO around C4 = 261.63 Hz.
+/* The audio ISR (docs/SPEC.md "The sound"): 27 latched drone voices (NV, one for every key) in 13EDO around C4 = 261.63 Hz.
  *
  * Each voice is a pair of twins: two interpolating wavetable oscillators a beat apart (f - b/2 and f + b/2, b from
  * ALGORITHM), so every drone beats at the same rate whatever its pitch. Both read the same table: the wave mix
@@ -10,21 +10,23 @@
  *
  * The envelope is linear in Q24 (0 .. ENV_ONE), squared for the gain (a straight line in amplitude fades too fast at
  * the end; its square sounds even), interpolated across the block. Fades in and out take FADE_MS[set.fade] from
- * silence to full and back. A voice taken for a new drone while it sounds (all eight busy) fades out in STEAL_MS
- * first, then starts the new pitch: no click.
+ * silence to full and back. A voice taken for a new drone while it sounds (all busy) fades out in STEAL_MS first,
+ * then starts the new pitch: no click. Load shedding (CMD_SHED, from the main loop when the ISR's load is high)
+ * releases the oldest drone in STEAL_MS.
  *
  * Voices are spread across the stereo field (PAN_*), then the shared low-pass (a zero-delay-feedback state-variable
- * filter, 12 dB, Q 0.707, one per channel; bypassed when open) then the level (MASTER pot).
+ * filter, 12 dB, Q 0.707, one per channel; bypassed when open), the level (MASTER pot) and the soft limiter (SOFT:
+ * straight up to half scale, then a tanh knee): a dense cluster saturates gently instead of clipping.
  *
  * Main loop -> ISR: a ring of toggle requests (a step to latch or release, CMD_ALL_OFF), stop_req, comb_req, gain_q8.
  * ISR -> main loop: pub_* (each voice's step, state and level) for the screen and the LEDs. */
-#define NV 8u
 #define ENV_ONE (1 << 24)
 #define ENV_PER_MS 12173921u     /* 2^24 blocks-per-ms reciprocal: ENV_ONE / (ms x FS / 1000 / CTL) = this / ms */
 #define STEAL_MS 12u
-#define VOICE_Q15 7209           /* 0.22 a voice at full level: eight in unison stay below full scale (mostly) */
+#define VOICE_Q15 6554           /* 0.2 a voice at full level: one drone well below the limiter's knee, a dozen at it */
 #define CMD_ALL_OFF 100
-#define RQ_N 16u
+#define CMD_SHED 101
+#define RQ_N 32u                 /* requests between two blocks: a glissando over every key fits */
 #define BEAT_INC_PER_STEP 2435u  /* half of 0.05 Hz as an increment: 0.025 x 2^32 / 44100 */
 
 typedef struct {
@@ -37,6 +39,7 @@ typedef struct {
     int8_t pend;                 /* a step waiting for this voice to fade out (when pending) */
     uint8_t pending;             /* (all-zero voice: silent, nothing pending: the pool's and .bss's empty state) */
     uint8_t held;                /* latched: fading in or sounding */
+    uint8_t fast;                /* fading out in STEAL_MS (shed) */
 } voice_t;
 
 static struct {
@@ -55,14 +58,12 @@ static struct {
     volatile uint8_t pub_state[NV];   /* 0 silent, 1 fading out, 2 latched */
     volatile uint8_t pub_lvl[NV];     /* its level, 0..255 */
     volatile uint32_t pub_steals;     /* latched drones taken for new ones since boot */
+    volatile uint32_t pub_sheds;      /* drones dropped for the CPU since boot */
     volatile uint32_t pub_blocks;     /* blocks rendered since boot (the tests) */
 } snd = {.gain_q8 = 256};
 
 static int16_t snd_comb[2][WT_MIPS][WT_N] __attribute__((section(".pool")));   /* the mixed tables, double-buffered */
 
-/* the stereo spread: voices alternate left and right of the centre, more as more sound (equal power, Q15) */
-static const int16_t PAN_L[NV] = {25080, 21063, 26722, 19260, 28160, 17305, 29387, 15212};
-static const int16_t PAN_R[NV] = {21063, 25080, 19260, 26722, 17305, 28160, 15212, 29387};
 
 /* ------------------------------------------------------- main-loop side --- */
 /* the four waves summed into one table per mip, in the buffer the ISR is not reading; the gains add up to at most
@@ -131,6 +132,7 @@ static __attribute__((noinline)) void voice_start(uint32_t j, int32_t id)   /* a
     v->env = 0;
     v->gprev = 0;
     v->held = 1;
+    v->fast = 0;
     v->pending = 0;
     v->seq = ++snd.seq;
 }
@@ -155,6 +157,7 @@ static __attribute__((noinline)) void snd_toggle(int32_t id)
     for (j = 0; j < NV; j++)                     /* still fading out: latch it again from where it is */
         if (!snd.v[j].held && snd.v[j].env && snd.v[j].id == id && !snd.v[j].pending) {
             snd.v[j].held = 1;
+            snd.v[j].fast = 0;
             snd.v[j].seq = ++snd.seq;
             return;
         }
@@ -169,7 +172,7 @@ static __attribute__((noinline)) void snd_toggle(int32_t id)
             lo = snd.v[j].env;
             best = j;
         }
-    if (best == NV) {                            /* all eight latched: the oldest goes */
+    if (best == NV) {                            /* every voice latched: the oldest goes */
         uint32_t old = 0xFFFFFFFFu;
         for (j = 0; j < NV; j++)
             if (!snd.v[j].pending && snd.v[j].seq < old) {
@@ -183,6 +186,28 @@ static __attribute__((noinline)) void snd_toggle(int32_t id)
     snd.v[best].held = 0;
     snd.v[best].pend = (int8_t)id;               /* a quick fade, then the new step (snd_control) */
     snd.v[best].pending = 1;
+}
+
+static __attribute__((noinline)) void snd_shed(void)   /* too much load: the oldest drone fades out fast */
+{
+    uint32_t j, best = NV, old = 0xFFFFFFFFu;
+    int32_t hi = 0;
+    for (j = 0; j < NV; j++)
+        if (snd.v[j].held && snd.v[j].seq < old) {
+            old = snd.v[j].seq;
+            best = j;
+        }
+    if (best == NV)                              /* none latched: the loudest still fading out */
+        for (j = 0; j < NV; j++)
+            if (!snd.v[j].held && !snd.v[j].fast && snd.v[j].env > hi) {
+                hi = snd.v[j].env;
+                best = j;
+            }
+    if (best == NV)
+        return;
+    snd.v[best].held = 0;
+    snd.v[best].fast = 1;
+    snd.pub_sheds++;
 }
 
 static __attribute__((noinline)) void snd_silence(void)
@@ -212,7 +237,9 @@ static void snd_requests(void)                   /* at a block's start: what the
     while (snd.rq_tail != snd.rq_head) {
         int32_t c = snd.rq[snd.rq_tail];
         snd.rq_tail = (uint8_t)((snd.rq_tail + 1u) % RQ_N);
-        if (c == CMD_ALL_OFF) {
+        if (c == CMD_SHED)
+            snd_shed();
+        else if (c == CMD_ALL_OFF) {
             uint32_t j;
             for (j = 0; j < NV; j++) {
                 snd.v[j].held = 0;
@@ -231,11 +258,13 @@ static void snd_control(voice_t *v, uint32_t j, int32_t step)   /* once per bloc
         if (e > ENV_ONE)
             e = ENV_ONE;
     } else if (e) {
-        e -= v->pending ? (int32_t)(ENV_PER_MS / STEAL_MS) : step;
+        e -= v->pending || v->fast ? (int32_t)(ENV_PER_MS / STEAL_MS) : step;
         if (e < 0)
             e = 0;
     }
     v->env = e;
+    if (!e)
+        v->fast = 0;
     if (!e && v->pending && !v->held)  /* the stolen voice is silent: its new step starts */
         voice_start(j, v->pend);
     snd.pub_id[j] = v->id;
@@ -257,6 +286,17 @@ static __attribute__((noinline)) void snd_filter(int32_t *x, uint32_t n, uint32_
     }
     snd.f_ic1[ch] = ic1;
     snd.f_ic2[ch] = ic2;
+}
+
+static inline int32_t soft(int32_t x)            /* the limiter: SOFT, interpolated, odd */
+{
+    uint32_t a = (uint32_t)(x < 0 ? -x : x), k = a >> SOFT_SHIFT;
+    int32_t y;
+    if (k >= SOFT_N)
+        y = SOFT[SOFT_N];
+    else
+        y = SOFT[k] + (((SOFT[k + 1u] - SOFT[k]) * (int32_t)(a & ((1u << SOFT_SHIFT) - 1u))) >> SOFT_SHIFT);
+    return x < 0 ? -y : y;
 }
 
 static void app_audio(int32_t *out, uint32_t n)
@@ -323,9 +363,8 @@ static void app_audio(int32_t *out, uint32_t n)
     snd.g_last = g1;
     for (i = 0; i < n; i++) {
         int32_t g = (g0 * (int32_t)(CTL - i) + g1 * (int32_t)i) >> 5;
-        int32_t sl = l[i] * g >> 8, sr = r[i] * g >> 8;
-        out[2u * i] = sl > 32767 ? 32767 : sl < -32767 ? -32767 : sl;
-        out[2u * i + 1u] = sr > 32767 ? 32767 : sr < -32767 ? -32767 : sr;
+        out[2u * i] = soft(l[i] * g >> 8);
+        out[2u * i + 1u] = soft(r[i] * g >> 8);
     }
     snd.pub_blocks++;
 }

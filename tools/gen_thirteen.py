@@ -19,6 +19,10 @@ Writes, as exact integers:
   FILT_HZ[FILT_N]        those cutoffs in Hz (the screen)
   FADE_MS[FADE_N]        the fade times (attack and release) the SELECT encoder steps through
   DOT_X[13], DOT_Y[13]   the 13-step circle on the screen: offsets from its centre, step 0 at the top, clockwise
+  PAN_L[NV], PAN_R[NV]   the voices' places in the stereo field, equal power, Q15: voice j alternates left and right of
+                         the centre, further out as j grows (the first drones near the middle, a full cluster wide)
+  SOFT[SOFT_N + 1]       the soft limiter: |x| / SOFT_STEP -> |y|, Q15. Straight below half scale, then a tanh knee
+                         that reaches full scale only at infinity (input up to 8x full scale; beyond: the last value)
 """
 import math
 import sys
@@ -32,6 +36,10 @@ FILT_N = 101
 FADE_MS = [100, 200, 300, 500, 750, 1000, 1500, 2000, 3000, 4000, 5000, 6000, 8000, 10000, 12000, 15000, 20000,
            25000, 30000, 40000, 50000, 60000]
 DOT_R = 44
+NV = 27
+SOFT_N = 4096
+SOFT_IN = 8 * 32768                   # the table's input range
+SOFT_T = 16384                        # where the knee starts
 
 
 def harmonics(wave, h):
@@ -104,6 +112,23 @@ def main():
     dy = [int(round(-DOT_R * math.cos(2 * math.pi * i / 13))) for i in range(13)]
     out.append(arr("DOT_X[13]", "int8_t", dx, 13))
     out.append(arr("DOT_Y[13]", "int8_t", dy, 13))
+    out.append(f"#define NV {NV}u")
+    pl, pr = [], []
+    for j in range(NV):
+        side = -1 if j % 2 == 0 else 1
+        w = 0.15 + 0.65 * (j // 2) / ((NV - 1) // 2)   # 0.15 .. 0.8 of the way out
+        th = math.pi / 4 * (1 + side * w)
+        pl.append(int(round(32767 * math.cos(th))))
+        pr.append(int(round(32767 * math.sin(th))))
+    out.append(arr("PAN_L[NV]", "int16_t", pl, 14))
+    out.append(arr("PAN_R[NV]", "int16_t", pr, 14))
+    out += [f"#define SOFT_N {SOFT_N}u", f"#define SOFT_SHIFT {int(math.log2(SOFT_IN // SOFT_N))}u"]
+    soft = []
+    for i in range(SOFT_N + 1):
+        x = i * SOFT_IN / SOFT_N
+        y = x if x <= SOFT_T else SOFT_T + (32767 - SOFT_T) * math.tanh((x - SOFT_T) / (32767 - SOFT_T))
+        soft.append(int(round(min(y, 32766))))
+    out.append(arr("SOFT[SOFT_N + 1]", "int16_t", soft, 16))
     open(sys.argv[1], "w").write("\n".join(out) + "\n")
     print(f"gen_thirteen: {len(out)} lines -> {sys.argv[1]}")
 

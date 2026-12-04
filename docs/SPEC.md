@@ -3,7 +3,8 @@
 ## What it is
 
 A latching drone machine in 13EDO. Each of the 27 keys is one step of 13 equal divisions of the octave, C4 = 261.63
-Hz on the middle key; tapping a key latches its drone, tapping it again releases it. Eight voices, each two twin
+Hz on the middle key; tapping a key latches its drone, tapping it again releases it. 27 voices (every key at
+once), each two twin
 oscillators a few tenths of a hertz apart, so every drone beats slowly. One wave mix (sine, triangle, sawtooth,
 square) for all voices, a shared low-pass, long fades.
 
@@ -25,7 +26,8 @@ square) for all voices, a shared low-pass, long fades.
 
 ## The screen
 
-- **Band** (top): the name; the octave and the number of latched drones (`OCT +1   3/8`).
+- **Band** (top): the name; the octave, the number of latched drones and the audio CPU load, the highest of the
+  last second (`OCT +1   3/27   CPU 12%`; amber from 80 %).
 - **Circle** (left): the 13 steps of the octave, step 0 at the top, clockwise. Amber: a latched drone on that step (in
   any octave); dark amber: one still fading out; hollow: none. In the middle: the last step played and its frequency.
 - **Values** (right): FADE, BEAT, FILTER, with the encoder that sets each.
@@ -34,7 +36,7 @@ square) for all voices, a shared low-pass, long fades.
 
 ## The sound
 
-- 8 voices. A voice = two interpolating 1024-sample wavetable oscillators at f − b/2 and f + b/2 (b = BEAT), started a
+- 27 voices. A voice = two interpolating 1024-sample wavetable oscillators at f − b/2 and f + b/2 (b = BEAT), started a
   quarter cycle apart, averaged.
 - The table: the four waves (band-limited by additive synthesis, 7 mip levels for fundamentals up to 64 × 2^m Hz, no
   harmonic above 19 kHz) mixed in the main loop into one table per mip, double-buffered. A voice picks its mip from
@@ -42,11 +44,14 @@ square) for all voices, a shared low-pass, long fades.
 - The envelope: linear, squared for the gain, 0 → full in the fade time and back. Requests from the keys reach the
   audio at the next block (≤ 0.7 ms).
 - A key whose drone is still fading out latches it again from where it is.
-- A ninth drone: the quietest voice fading out is taken; if all eight are latched, the oldest; it fades out in 12 ms,
-  then the new step starts.
+- One more drone than voices (possible with other octaves): the quietest voice fading out is taken; if all 27 are
+  latched, the oldest; it fades out in 12 ms, then the new step starts.
+- Load shedding: when the audio ISR's load (averaged over ~93 ms) is above 80 %, the oldest latched drone fades out
+  in 12 ms, at most one every 150 ms; the status strip says so.
 - Stereo: the voices alternate left and right of the centre, wider for later voices (equal power).
 - The filter: a zero-delay-feedback state-variable low-pass, 12 dB/octave, Q 0.707, one per channel.
-- Level: 0.22 of full scale a voice at full level, then the MASTER pot; hard saturation at full scale.
+- Level: 0.2 of full scale a voice at full level, then the MASTER pot, then a soft limiter (straight to half scale,
+  a tanh knee above, never full scale).
 
 ## What is stored
 
@@ -67,4 +72,5 @@ None in v0.1: MIDI in is read and dropped, nothing is sent.
 ## Milestones
 
 1. v0.1: the latching drones, the mix, the fade, the beating, the filter, the screen, the settings record (this).
-2. Hardware check: levels, CPU load with eight voices and the filter, the feel of the encoders.
+2. v0.2: 27 voices, the CPU load on the screen, load shedding, the soft limiter.
+3. Hardware check: levels, the CPU load with every key latched and the filter on, the feel of the encoders.

@@ -1,6 +1,6 @@
 # Thirteen
 
-A latching drone machine in 13EDO around C4 = 261.63 Hz: eight twin-oscillator voices, a four-wave mix, slow beating, a low-pass.
+A latching drone machine in 13EDO around C4 = 261.63 Hz: 27 twin-oscillator voices (one for every key), a four-wave mix, slow beating, a low-pass.
 
 Custom firmware for the M-VAVE FM-1, made from the FM-1 Firmware Kit: Felucca's platform (GPL-3.0-only, via
 M-Vave-OP1) in `firmware/src/`, `hal/` and `loader/`, this firmware in `firmware/app/`. What it does and how it plays:

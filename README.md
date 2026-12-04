@@ -1,8 +1,8 @@
 # Thirteen
 
 A latching drone machine in **13EDO** (13 equal divisions of the octave) for the **M-VAVE FM-1** pocket synthesizer.
-Tap a key and its drone fades in and keeps sounding; tap it again and it fades out. Up to eight drones at once, each
-a pair of slightly detuned twins that beat slowly against each other, with a four-wave mix, a low-pass and fades
+Tap a key and its drone fades in and keeps sounding; tap it again and it fades out. Up to 27 drones at once, one for
+every key, each a pair of slightly detuned twins that beat slowly against each other, with a four-wave mix, a low-pass and fades
 from a tenth of a second to a minute.
 
 Custom firmware, version 0.1. The full description: [docs/SPEC.md](docs/SPEC.md).
@@ -31,7 +31,8 @@ keys do not mean anything here: in 13EDO there are 13 notes to the octave, not 1
 | **SAVE** | Tap: keep the settings. Hold: the defaults (not saved until the next tap) |
 | **MASTER** | Output level |
 
-A ninth drone takes the voice of the oldest one, which fades out in a few milliseconds first. OCT− and OCT+ held
+Every key can be latched at once (27 voices). The top band shows the audio CPU load: above 80 % the oldest drone
+is dropped (a fast fade) so the sound never breaks up. A soft limiter lets dense clusters saturate gently. OCT− and OCT+ held
 together for 5 seconds is the platform's recovery gesture (boot mode): do not hold them both.
 
 ## Build, test, try

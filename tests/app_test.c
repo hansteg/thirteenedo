@@ -4,7 +4,8 @@
 /* Host test of Thirteen (firmware/app/) on the host platform (tests/host_platform.h): the screen (drawn, lazy, the
  * layout lint at the widest values), the controls of docs/SPEC.md's table, the LEDs, the settings record, and the
  * sound: the 13EDO pitches (C3, C4 = 261.63 Hz, C5 and a step), latch and release to exact silence, no clicks, the
- * wave mix, the twins' beating, the low-pass, eight voices and the ninth, ALL OFF, app_audio_stop. Screens in
+ * wave mix, the twins' beating, the low-pass, 27 voices and one more, the limiter, load shedding, ALL OFF,
+ * app_audio_stop. Screens in
  * build/shots/. Prove each new check can fail (break the code once, watch it go red).
  *   cc -O1 -Ibuild/gen -Ifirmware/src -Ifirmware/app -Itests -o build/host/app_test tests/app_test.c -lm
  *   build/host/app_test */
@@ -332,22 +333,67 @@ static void sound(void)
     key(20);
     quiet();
 
-    /* eight voices, then a ninth: the oldest goes, without a click */
+    /* every key latched (27 voices), then one more from another octave: the oldest goes, without a click */
     {
         uint32_t k, steals = snd.pub_steals;
         int32_t first;
-        for (k = 0; k < 8u; k++)
-            key(k * 3u);
+        for (k = 0; k < 27u; k++) {
+            key(k);
+            render(CTL * 4u);                    /* (on the unit the audio runs between frames) */
+        }
         render(SEC / 2u);
-        check("eight keys: eight drones", held() == 8u);
-        check("eight drones of sine: no clipping", peak(0, SEC / 2u) < 32767);
+        check("all 27 keys: 27 drones, every key lit", held() == 27u && host_led[14u] && host_led[14u + 26u]);
+        check("27 drones: no step lost on the way (steals: none)", snd.pub_steals == steals);
+        {
+            int32_t p27 = peak(SEC / 4u, SEC / 4u);
+            check("27 drones: the limiter keeps them below full scale", p27 > 16384 && p27 < 32767);
+        }
         first = snd.v[0].id;
-        key(25);
+        press(B_OCTUP);
+        key(26);                                 /* C6: a step no voice holds */
+        press(B_OCTDN);
         render(SEC / 2u);
-        check("a ninth key: still eight, the ninth sounds", held() == 8u);
-        check("a ninth key: the oldest (key 0) gave way", snd.pub_steals == steals + 1u && snd.v[0].id != first);
-        check("a ninth key: the status strip says so", msg_on());
-        check("a ninth key: no click", max_jump(SEC / 2u) < 2500);
+        check("one more: still 27, the oldest (key 0) gave way", held() == 27u && snd.pub_steals == steals + 1u &&
+                                                                 snd.v[0].id != first);
+        check("one more: the status strip says so", msg_on());
+        check("one more: no click", max_jump(SEC / 2u) < 2500);
+    }
+    {   /* the limiter's curve: straight below half scale, never full scale, monotonic */
+        int ok = soft(1000) == 1000 && soft(-16000) == -16000 && soft(32767) < 32767 && soft(32767) > 28000 &&
+                 soft(1 << 30) == SOFT[SOFT_N] && soft(-(1 << 30)) == -SOFT[SOFT_N];
+        int32_t x, last = -1;
+        for (x = 0; x < 300000; x += 37) {
+            int32_t y = soft(x);
+            ok &= y >= last;
+            last = y;
+        }
+        check("limiter: straight to half scale, a knee, never clips, monotonic", ok);
+    }
+    /* load shedding: above 80 % the oldest drone drops, at most every 150 ms */
+    {
+        uint32_t sheds = snd.pub_sheds, h0 = held();
+        audio_cpu_q8 = 230;                      /* 90 % */
+        frames(1);
+        render(CTL * 2u);
+        check("CPU 90 %: one drone dropped at once", snd.pub_sheds == sheds + 1u && held() == h0 - 1u);
+        frames(3);
+        render(CTL * 2u);
+        check("... not another within 150 ms", snd.pub_sheds == sheds + 1u);
+        frames(10);
+        render(CTL * 2u);
+        check("... then the next one", snd.pub_sheds == sheds + 2u);
+        frames(70);
+        check("CPU shown in the band (the highest of the last second)", ui.cpu_shown == 89u);
+        lint("layout lint: 25/27, CPU 89 %");
+        host_png("build/shots/busy.png");
+        audio_cpu_q8 = 100;
+        frames(1);
+        render(CTL * 2u);
+        sheds = snd.pub_sheds;
+        frames(30);
+        render(CTL * 2u);
+        check("CPU 39 %: no more drops", snd.pub_sheds == sheds);
+        audio_cpu_q8 = 0;
     }
     press(B_HOME);
     render(SEC / 2u);
