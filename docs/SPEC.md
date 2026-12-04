@@ -16,13 +16,14 @@ square) for all voices, a shared low-pass, a plate reverb, long fades.
 | KNOB 1..4 | Mix: sine, triangle, sawtooth, square, 0..100 %, 2 % a detent. Gains above 100 % in sum are scaled to 100 %. On the FX page: the reverb (below) |
 | FX | Toggles the FX page (FX LED lit): KNOB 1 REVERB level 0..100 %, KNOB 2 DECAY 0..100, KNOB 3 TONE 0..100 (dark .. bright), KNOB 4 PRE-delay 0..250 ms (5 ms a detent). FX again: the wave mix |
 | SELECT | Fade time (attack = release): 0.10, 0.20, 0.30, 0.50, 0.75, 1, 1.5, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 40, 50, 60 s |
-| ALGORITHM | Beat: 0.00..4.00 Hz in 0.05 Hz steps (OFF at 0) |
-| PRESETS | Low-pass cutoff: 40 Hz × 500^(i / 100), i = 0..99; i = 100: OPEN (bypassed) |
+| ALGORITHM | Beat: OFF, 0.01..0.10 Hz in 0.01 steps, then 0.12..0.20 (0.02), 0.25..0.50 (0.05), 0.6..1.0 (0.1), 1.2..2.0 (0.2), 2.5..4.0 Hz (0.5): `RATE_CHZ` |
+| PRESETS | Low-pass cutoff: 40 Hz × 500^(i / 100), i = 0..99; i = 100: OPEN (bypassed). Used while the LFO is OFF |
+| LFO | Toggles the LFO page (LFO LED lit; also while the LFO runs): KNOB 1 RATE (OFF and BEAT's rates), KNOB 2 LOW and KNOB 3 HIGH (the sweep's ends on PRESETS' scale, 1 a detent; LOW above HIGH: downwards), KNOB 4 SHAPE (SINE, TRIANGLE, RANDOM). LFO again: the wave mix |
 | OCT− / OCT+ | −2..+2 13EDO octaves for new drones; their LEDs show a shift |
 | HOME | All drones off (fade out); its LED is lit while any drone is latched |
 | SAVE | Tap: save the settings. Hold 0.5 s: the defaults (not saved) |
 | MASTER | Output level |
-| SCL, ENV, LFO, EDIT, GLO, ARP, SEQ, PLAY, REC | Unused |
+| SCL, ENV, EDIT, GLO, ARP, SEQ, PLAY, REC | Unused |
 | OCT− + OCT+ held 5 s | Reserved by the platform (boot mode, recovery) |
 
 ## The screen
@@ -31,9 +32,9 @@ square) for all voices, a shared low-pass, a plate reverb, long fades.
   last second (`OCT +1   3/27   CPU 12%`; amber from 80 %).
 - **Circle** (left): the 13 steps of the octave, step 0 at the top, clockwise. Amber: a latched drone on that step (in
   any octave); dark amber: one still fading out; hollow: none. In the middle: the last step played and its frequency.
-- **Values** (right): FADE, BEAT, FILTER, with the encoder that sets each.
+- **Values** (right): FADE, BEAT, FILTER, with the encoder that sets each (FILTER: LFO while the LFO runs).
 - **Mix** (lower): four bars, SINE, TRI, SAW, SQUARE, with their percentages; on the FX page REVERB, DECAY, TONE,
-  PRE (an amber rule above them).
+  PRE; on the LFO page RATE, LOW, HIGH, SHAPE (an amber rule above them).
 - **Status strip** (bottom): a short hint, or a message (SAVED, ALL OFF, the ninth drone taking the oldest).
 
 ## The sound
@@ -52,6 +53,9 @@ square) for all voices, a shared low-pass, a plate reverb, long fades.
   in 12 ms, at most one every 150 ms; the status strip says so.
 - Stereo: the voices alternate left and right of the centre, wider for later voices (equal power).
 - The filter: a zero-delay-feedback state-variable low-pass, 12 dB/octave, Q 0.707, one per channel.
+- The filter LFO: SINE starts in the middle going up, TRIANGLE at LOW, RANDOM draws a new point each cycle and moves
+  to it in a straight line. Once a block the cutoff's place on the PRESETS scale (in 1/256 steps) is computed and the
+  filter's coefficients interpolated between the two nearest entries: a smooth exponential sweep, no zipper.
 - The reverb: Dattorro's plate (J. AES 1997), lengths scaled to 44.1 kHz, mono in (the filtered sum), stereo out;
   modulated tank allpasses (~0.9 Hz, ±24 samples); decay 0.30..0.97, damping 0.1..1.0, input low-pass 0.9995;
   always running (its level only scales the output). 122 KB of pool.
@@ -63,7 +67,9 @@ square) for all voices, a shared low-pass, a plate reverb, long fades.
 One record (store slot 34, this app's own ID): the mix, the fade, the beat, the filter, the octave; from v0.3 (record
 version 2) the reverb's four values appended. Loaded at power-on over the defaults (sine 100 %, fade 4 s, beat 0.50 Hz,
 filter OPEN, octave 0, reverb 30 %, decay 70, tone 60, pre-delay 20 ms); every value checked; a v0.1/v0.2 record keeps
-its values and gets the reverb's defaults. Latched drones are
+its values and gets the reverb's defaults. From v0.4 (record version 3) the LFO's four values appended (defaults: OFF,
+low 30, high 80, sine); BEAT is an index into the rate table, a record of version 1 or 2 has it converted from 0.05 Hz
+steps to the nearest rate. Latched drones are
 not stored.
 
 ## MIDI
@@ -81,4 +87,5 @@ None in v0.1: MIDI in is read and dropped, nothing is sent.
 1. v0.1: the latching drones, the mix, the fade, the beating, the filter, the screen, the settings record (this).
 2. v0.2: 27 voices, the CPU load on the screen, load shedding, the soft limiter.
 3. v0.3: three oscillators per voice, the plate reverb on the FX page.
-4. Hardware check: levels, the CPU load with every key latched and the filter on, the feel of the encoders.
+4. v0.4: BEAT from 0.01 Hz, the filter LFO on the LFO page.
+5. Hardware check: levels, the CPU load with every key latched and the filter on, the feel of the encoders.

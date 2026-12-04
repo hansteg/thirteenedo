@@ -171,9 +171,15 @@ static void screen(void)
         fmt_fade(a, 4);
         fmt_fade(b, 6);
         fmt_fade(c, 13);
-        fmt_beat(d, 10);
+        fmt_beat(d, rate_index(50));
         check("texts: \"0.75 s\", \"1.5 s\", \"10 s\", \"0.50 Hz\"",
               str_eq(a, "0.75 s") && str_eq(b, "1.5 s") && str_eq(c, "10 s") && str_eq(d, "0.50 Hz"));
+        fmt_beat(a, 1);
+        fmt_beat(b, BEAT_MAX);
+        fmt_beat(c, 0);
+        check("BEAT: from 0.01 Hz (one detent) to 4.00 Hz, OFF at 0",
+              str_eq(a, "0.01 Hz") && str_eq(b, "4.00 Hz") && str_eq(c, "OFF"));
+        check("BEAT: 0.01 Hz steps up to 0.10 Hz", RATE_CHZ[10] == 10u && RATE_CHZ[5] == 5u);
         fmt_filter(a, FILT_OPEN);
         fmt_filter(b, 0);
         fmt_chz(c, STEP_CHZ[0 - STEP_LO]);
@@ -294,7 +300,7 @@ static void sound(void)
     host_frame();
 
     /* the beating: two twins b Hz apart sum to an amplitude that swells at b Hz */
-    set.beat = 20;                               /* 1.00 Hz */
+    set.beat = rate_index(100);                  /* 1.00 Hz */
     host_frame();
     key(13);
     render(SEC * 2u);
@@ -313,6 +319,12 @@ static void sound(void)
     host_frame();
     render(SEC / 2u);
 
+    {   /* BEAT 0.01 Hz: the three oscillators drift apart by 0.01 Hz (one swell every 100 s) */
+        uint32_t i0 = RATE_INC[1];
+        check("BEAT 0.01 Hz: the outer oscillators 0.01 Hz off (as increments)",
+              i0 > 960u && i0 < 990u);           /* 0.01 x 2^32 / 44100 = 973.9 */
+    }
+
     /* the low-pass */
     set.mix[W_SINE] = 0;
     set.mix[W_SAW] = 100;
@@ -330,6 +342,56 @@ static void sound(void)
         host_frame();
         render(SEC / 2u);
         check("PRESETS: the filter at 40 Hz stays stable (no runaway)", peak(SEC / 4u, SEC / 4u) < 20000);
+    }
+    /* the filter LFO: the saw's brightness rises and falls with it */
+    {
+        double lo = 1e9, hi = 0;
+        uint32_t w, j;
+        int32_t jump;
+        set.filter = FILT_OPEN;
+        set.lfo_rate = rate_index(100);          /* 1 Hz */
+        set.lfo_lo = 10;
+        set.lfo_hi = 90;
+        set.lfo_shape = LFO_SINE;
+        host_frame();
+        render(SEC * 2u);
+        for (w = 0; w + 2205u <= SEC * 2u; w += 2205u) {
+            double e = hf(w, 2205u);
+            lo = e < lo ? e : lo;
+            hi = e > hi ? e : hi;
+        }
+        check("LFO 1 Hz, 10..90: the brightness sweeps (5x between dark and bright)", hi > 5.0 * lo && lo > 0);
+        jump = max_jump(SEC * 2u);
+        set.lfo_shape = LFO_RANDOM;
+        host_frame();
+        render(SEC * 2u);
+        lo = 1e9;
+        hi = 0;
+        for (w = 0; w + 2205u <= SEC * 2u; w += 2205u) {
+            double e = hf(w, 2205u);
+            lo = e < lo ? e : lo;
+            hi = e > hi ? e : hi;
+        }
+        check("LFO RANDOM: it moves too", hi > 1.5 * lo);
+        check("LFO: no zipper clicks (the coefficients move a block at a time)", max_jump(SEC * 2u) <= jump * 3 / 2 + 200);
+        {   /* the triangle starts at LOW: the coefficient set at phase 0 is LOW's */
+            int32_t a[3];
+            set.lfo_shape = LFO_TRI;
+            snd.lfo_ph = 0;
+            snd_lfo_coef(a, 1);
+            for (j = 0; j < 3u; j++)
+                if (abs(a[j] - FILT_A[10][j]) > abs(FILT_A[11][j] - FILT_A[10][j]))
+                    break;
+            check("LFO TRIANGLE: from LOW", j == 3u);
+            set.lfo_lo = 90;                     /* LOW above HIGH: the sweep runs downwards */
+            set.lfo_hi = 10;
+            snd.lfo_ph = 0;
+            snd_lfo_coef(a, 1);
+            check("LFO LOW above HIGH: from 90 down", abs(a[0] - FILT_A[90][0]) <= abs(FILT_A[91][0] - FILT_A[90][0]));
+        }
+        set.lfo_rate = 0;
+        set.lfo_shape = LFO_SINE;
+        host_frame();
     }
     key(20);
     quiet();
@@ -413,7 +475,7 @@ static void reverb(void)
     int32_t tail, later;
     quiet();
     press(B_FX);
-    check("FX: the reverb page (its LED lit)", ui.fx == 1u && host_led[panel.btn[B_FX]]);
+    check("FX: the reverb page (its LED lit)", ui.page == PG_FX && host_led[panel.btn[B_FX]]);
     host_turn(EN_K1, 20);
     host_turn(EN_K2, -10);
     host_turn(EN_K3, 99);
@@ -430,7 +492,7 @@ static void reverb(void)
     lint("layout lint: 250 ms");
     set.rv_pre = 20;
     press(B_FX);
-    check("FX again: back to the waves (LED dark)", ui.fx == 0u && !host_led[panel.btn[B_FX]]);
+    check("FX again: back to the waves (LED dark)", ui.page == PG_WAVES && !host_led[panel.btn[B_FX]]);
 
     set.rv_decay = 70;
     set.rv_tone = 60;
@@ -482,6 +544,39 @@ static void reverb(void)
     quiet();
 }
 
+/* ------------------------------------------------------------- LFO page --- */
+static void lfo_page(void)
+{
+    quiet();
+    press(B_LFO);
+    check("LFO: the LFO page", ui.page == PG_LFO && host_led[panel.btn[B_LFO]]);
+    host_turn(EN_K1, 26);
+    host_turn(EN_K2, -10);
+    host_turn(EN_K3, 99);
+    host_turn(EN_K4, 2);
+    host_frame();
+    check("LFO page: KNOB 1..4: rate 1.00 Hz, low 20, high 100, RANDOM",
+          set.lfo_rate == 26u && RATE_CHZ[26] == 100u && set.lfo_lo == 20u && set.lfo_hi == 100u &&
+          set.lfo_shape == LFO_RANDOM);
+    check("LFO page: the wave mix and the reverb untouched", set.mix[W_SINE] == 100u && set.rv_level == 0u);
+    host_frame();
+    lint("layout lint: the LFO page");
+    host_png("build/shots/lfo.png");
+    host_turn(EN_K1, -99);
+    host_frame();
+    check("LFO page: RATE down to OFF", set.lfo_rate == 0u);
+    press(B_FX);
+    check("FX from the LFO page: the reverb page", ui.page == PG_FX);
+    press(B_LFO);
+    press(B_LFO);
+    check("LFO twice: back to the waves", ui.page == PG_WAVES);
+    set.lfo_rate = 5;
+    host_frame();
+    check("the LFO on: FILTER shows LFO, the LFO LED lit", host_led[panel.btn[B_LFO]]);
+    set.lfo_rate = 0;
+    host_frame();
+}
+
 /* ---------------------------------------------------------------- record --- */
 static void record(void)
 {
@@ -493,13 +588,18 @@ static void record(void)
     set.filter = 61;
     set.oct = -1;
     set.rv_decay = 88;
+    set.lfo_rate = 7;
+    set.lfo_lo = 12;
+    set.lfo_hi = 77;
+    set.lfo_shape = LFO_TRI;
     host_frame();
     press(B_SAVE);
     check("SAVE: saved", ui.saved == 1);
     set_defaults();
     data_load();
     check("power-on: the saved settings", set.mix[W_TRI] == 42u && set.fade == 15u && set.beat == 33u &&
-                                          set.filter == 61u && set.oct == -1 && set.rv_decay == 88u);
+                                          set.filter == 61u && set.oct == -1 && set.rv_decay == 88u &&
+                                          set.lfo_rate == 7u && set.lfo_lo == 12u && set.lfo_hi == 77u && set.lfo_shape == LFO_TRI);
     host_press(B_SAVE, 1);
     frames(40);
     host_press(B_SAVE, 0);
@@ -520,11 +620,14 @@ static void record(void)
         memset(&bad, 0, sizeof bad);             /* a v0.2 record: 9 bytes, no reverb */
         bad.ver = 1;
         bad.mix[W_SAW] = 55;
+        bad.beat = 10;                           /* 0.50 Hz in v0.2's 0.05 Hz steps */
         bad.oct = 1;
         store_save(SET_SLOT, APP_ID, &bad, 9u);
         data_load();
         check("a v0.2 record (no reverb): its values, the reverb's defaults",
-              set.mix[W_SAW] == 55u && set.oct == 1 && set.rv_level == 30u && set.rv_decay == 70u && set.rv_pre == 20u);
+              set.mix[W_SAW] == 55u && set.oct == 1 && set.rv_level == 30u && set.rv_decay == 70u && set.rv_pre == 20u &&
+              set.beat == rate_index(50) && set.lfo_rate == 0u && set.lfo_hi == 80u);
+        check("... its BEAT converted to the new steps (0.50 Hz)", RATE_CHZ[set.beat] == 50u);
     }
 }
 
@@ -535,6 +638,7 @@ int main(void)
     screen();
     sound();
     reverb();
+    lfo_page();
     record();
     printf(failed ? "app test FAILED (%d)\n" : "app test passed\n", failed);
     return failed != 0;

@@ -12,7 +12,8 @@ typedef struct {
     uint8_t ver;                 /* SET_VER: the layout this record was written with */
     uint8_t mix[NWAVES];         /* KNOB 1..4: sine, triangle, sawtooth, square, 0..100 % */
     uint8_t fade;                /* SELECT: index into FADE_MS (attack and release) */
-    uint8_t beat;                /* ALGORITHM: the twins' beating, 0.05 Hz steps: 0..BEAT_MAX = 0.00..4.00 Hz */
+    uint8_t beat;                /* ALGORITHM: the beating, an index into RATE_CHZ (0 = OFF .. 4 Hz); before SET_VER 3:
+                                  * 0.05 Hz steps (0..80), converted on load (data_load) */
     uint8_t filter;              /* PRESETS: the low-pass, 0..100 (FILT_HZ; 100 = open) */
     int8_t oct;                  /* OCT- / OCT+: -2..+2 13EDO octaves for new drones */
     /* SET_VER 2 (v0.3): the reverb, KNOB 1..4 on the FX page */
@@ -20,20 +21,39 @@ typedef struct {
     uint8_t rv_decay;            /* 0..100 (0.30 .. 0.97 in the tank) */
     uint8_t rv_tone;             /* 0..100: dark .. bright (the tank's damping) */
     uint8_t rv_pre;              /* pre-delay, 0..RV_PRE_MAX ms */
+    /* SET_VER 3 (v0.4): the filter LFO, KNOB 1..4 on the LFO page */
+    uint8_t lfo_rate;            /* an index into RATE_CHZ, 0 = OFF (the filter at PRESETS' cutoff) */
+    uint8_t lfo_lo, lfo_hi;      /* the sweep's ends, 0..100 on the PRESETS scale (lo > hi: the sweep runs downwards) */
+    uint8_t lfo_shape;           /* LFO_SINE, LFO_TRI, LFO_RANDOM */
 } settings_t;
 
-#define SET_VER 2u               /* 1: v0.1..v0.2 (no reverb: a short record, the reverb's defaults) */
+#define SET_VER 3u               /* 1: v0.1..v0.2 (no reverb), 2: v0.3 (no LFO, BEAT in 0.05 Hz steps) */
 #define SET_SLOT 34u             /* clear of Solinaesque (0..32) and Looching 2026 (35) on a shared unit */
 #define MIX_MAX 100
-#define BEAT_MAX 80
+#define BEAT_MAX (RATE_N - 1u)
+#define BEAT_OLD_MAX 80          /* BEAT's range before SET_VER 3 (0.05 Hz steps) */
 #define FILT_OPEN 100
 #define OCT_MAX 2
 #define RV_PRE_MAX 250
 #define RV_PRE_STEP 5            /* ms a detent */
+enum { LFO_SINE, LFO_TRI, LFO_RANDOM, NSHAPES };
 
 static settings_t set;
 
 static const char *const WAVE_NAME[NWAVES] = {"SINE", "TRI", "SAW", "SQUARE"};
+static const char *const SHAPE_NAME[NSHAPES] = {"SINE", "TRIANGLE", "RANDOM"};
+
+static uint8_t rate_index(uint32_t chz)          /* the RATE_CHZ entry nearest to chz (0 only for 0) */
+{
+    uint32_t i, best = chz ? 1u : 0u;
+    for (i = 1; i < RATE_N; i++) {
+        uint32_t d = RATE_CHZ[i] > chz ? RATE_CHZ[i] - chz : chz - RATE_CHZ[i];
+        uint32_t e = RATE_CHZ[best] > chz ? RATE_CHZ[best] - chz : chz - RATE_CHZ[best];
+        if (chz && d < e)
+            best = i;
+    }
+    return (uint8_t)best;
+}
 
 static void set_defaults(void)                   /* a pure sine drone, 4 s fades, a slow 0.5 Hz beating, filter open */
 {
@@ -41,13 +61,17 @@ static void set_defaults(void)                   /* a pure sine drone, 4 s fades
     set.mix[W_SINE] = 100;
     set.mix[W_TRI] = set.mix[W_SAW] = set.mix[W_SQUARE] = 0;
     set.fade = 9;                                /* FADE_MS[9] = 4000 */
-    set.beat = 10;
+    set.beat = rate_index(50);                   /* 0.50 Hz */
     set.filter = FILT_OPEN;
     set.oct = 0;
     set.rv_level = 30;
     set.rv_decay = 70;
     set.rv_tone = 60;
     set.rv_pre = 20;
+    set.lfo_rate = 0;
+    set.lfo_lo = 30;
+    set.lfo_hi = 80;
+    set.lfo_shape = LFO_SINE;
 }
 
 static void set_clamp(void)                      /* never trust what was stored (another version, a damaged copy) */
@@ -73,6 +97,14 @@ static void set_clamp(void)                      /* never trust what was stored 
         set.rv_tone = 100;
     if (set.rv_pre > RV_PRE_MAX)
         set.rv_pre = RV_PRE_MAX;
+    if (set.lfo_rate > BEAT_MAX)
+        set.lfo_rate = 0;
+    if (set.lfo_lo > FILT_OPEN)
+        set.lfo_lo = FILT_OPEN;
+    if (set.lfo_hi > FILT_OPEN)
+        set.lfo_hi = FILT_OPEN;
+    if (set.lfo_shape >= NSHAPES)
+        set.lfo_shape = LFO_SINE;
 }
 
 static void data_load(void)                      /* defaults, then the record over them */
@@ -83,6 +115,8 @@ static void data_load(void)                      /* defaults, then the record ov
     n = store_load(SET_SLOT, APP_ID, &s, sizeof s);
     if (n >= 2) {
         memcpy(&set, &s, (uint32_t)n < sizeof set ? (uint32_t)n : sizeof set);
+        if (s.ver < 3u && n > 6)                 /* BEAT in 0.05 Hz steps then: the nearest of the new rates */
+            set.beat = rate_index((uint32_t)(set.beat > BEAT_OLD_MAX ? BEAT_OLD_MAX : set.beat) * 5u);
         set_clamp();
     }
 }
@@ -112,13 +146,13 @@ static void fmt_fade(char *b, uint32_t i)        /* "0.1 s" .. "60 s" */
     str_cpy(b + str_len(b), " s", 4);
 }
 
-static void fmt_beat(char *b, uint32_t v)        /* "0.50 Hz", "OFF" */
+static void fmt_beat(char *b, uint32_t v)        /* a RATE_CHZ index: "0.01 Hz", "4.00 Hz", "OFF" */
 {
-    if (!v) {
+    if (!v || v >= RATE_N) {
         str_cpy(b, "OFF", 4);
         return;
     }
-    fmt_dec(b, (int32_t)v * 5, 2);
+    fmt_dec(b, (int32_t)RATE_CHZ[v], 2);
     str_cpy(b + str_len(b), " Hz", 4);
 }
 

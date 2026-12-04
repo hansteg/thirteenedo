@@ -16,7 +16,8 @@
  * releases the oldest drone in STEAL_MS.
  *
  * Voices are spread across the stereo field (PAN_*), then the shared low-pass (a zero-delay-feedback state-variable
- * filter, 12 dB, Q 0.707, one per channel; bypassed when open), the plate reverb (reverb.c), the level (MASTER pot) and the soft limiter (SOFT:
+ * filter, 12 dB, Q 0.707, one per channel; bypassed when open; with the LFO on, its cutoff swept between LFO LOW and
+ * HIGH on the PRESETS scale, the coefficients interpolated between the table's entries once a block), the plate reverb (reverb.c), the level (MASTER pot) and the soft limiter (SOFT:
  * straight up to half scale, then a tanh knee): a dense cluster saturates gently instead of clipping.
  *
  * Main loop -> ISR: a ring of toggle requests (a step to latch or release, CMD_ALL_OFF), stop_req, comb_req, gain_q8.
@@ -28,7 +29,6 @@
 #define CMD_ALL_OFF 100
 #define CMD_SHED 101
 #define RQ_N 32u                 /* requests between two blocks: a glissando over every key fits */
-#define BEAT_INC_PER_STEP 4870u  /* 0.05 Hz as an increment: 0.05 x 2^32 / 44100 */
 #define THIRD_Q15 10923          /* 1/3: the three oscillators' average */
 
 typedef struct {
@@ -48,6 +48,9 @@ static struct {
     voice_t v[NV];
     uint32_t seq;
     int32_t f_ic1[2], f_ic2[2];  /* the filter's states, left and right */
+    uint32_t lfo_ph;             /* the filter LFO's phase, Q32 */
+    uint16_t lfo_from, lfo_to;   /* RANDOM: the value at the cycle's start and its end, 0..65535 */
+    uint32_t rng;
     int32_t g_last;              /* the master gain of the last block, Q8 */
     uint8_t cur;                 /* the comb buffer the voices read */
     uint8_t rq_tail;             /* ISR: the next request to take */
@@ -290,6 +293,45 @@ static __attribute__((noinline)) void snd_filter(int32_t *x, uint32_t n, uint32_
     snd.f_ic2[ch] = ic2;
 }
 
+/* the filter LFO, once a block: its value (0..65535, LOW .. HIGH), the cutoff on the PRESETS scale in 1/256 steps,
+ * the coefficients between the two nearest entries (the scale is exponential in Hz: a straight line is a smooth sweep) */
+static __attribute__((noinline)) void snd_lfo_coef(int32_t *a, uint32_t n)
+{
+    uint32_t ph = snd.lfo_ph, p, k, m;
+    int32_t u, pos, lo = set.lfo_lo, hi = set.lfo_hi, f;
+    snd.lfo_ph = ph + RATE_INC[set.lfo_rate] * n;
+    p = snd.lfo_ph >> 16;
+    switch (set.lfo_shape) {
+    case LFO_TRI:                                /* LOW at the cycle's start, HIGH half way */
+        u = (int32_t)(p < 32768u ? 2u * p : 2u * (65535u - p));
+        break;
+    case LFO_RANDOM:                             /* a new point every cycle, a straight line to it */
+        if (snd.lfo_ph < ph) {
+            uint32_t x = snd.rng ? snd.rng : 0x2545F491u;
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            snd.rng = x;
+            snd.lfo_from = snd.lfo_to;
+            snd.lfo_to = (uint16_t)(x >> 16);
+        }
+        u = snd.lfo_from + (int32_t)(((int64_t)snd.lfo_to - snd.lfo_from) * p >> 16);   /* (16 x 16 bits: 64) */
+        break;
+    default:                                     /* SINE: from the middle, up first */
+        u = 32768 + (WT[W_SINE][0][snd.lfo_ph >> (32u - WT_BITS)] * 34493 >> 15);
+        break;
+    }
+    u = u < 0 ? 0 : u > 65535 ? 65535 : u;
+    lo = lo > FILT_OPEN ? FILT_OPEN : lo;
+    hi = hi > FILT_OPEN ? FILT_OPEN : hi;
+    pos = (lo << 8) + (int32_t)(((int64_t)(hi - lo) * u) >> 8);   /* 1/256 steps of the scale */
+    k = (uint32_t)pos >> 8;
+    f = pos & 255;
+    for (m = 0; m < 3u; m++)
+        a[m] = k >= FILT_N - 1u ? FILT_A[FILT_N - 1u][m]
+                                : FILT_A[k][m] + ((FILT_A[k + 1u][m] - FILT_A[k][m]) * f >> 8);
+}
+
 static inline int32_t soft(int32_t x)            /* the limiter: SOFT, interpolated, odd */
 {
     uint32_t a = (uint32_t)(x < 0 ? -x : x), k = a >> SOFT_SHIFT;
@@ -317,7 +359,7 @@ static void app_audio(int32_t *out, uint32_t n)
     step = (int32_t)(ENV_PER_MS / ms);           /* one divide a block */
     if (step < 1)
         step = 1;
-    dh = (uint32_t)(set.beat <= BEAT_MAX ? set.beat : BEAT_MAX) * BEAT_INC_PER_STEP;
+    dh = RATE_INC[set.beat <= BEAT_MAX ? set.beat : 0u];
     for (j = 0; j < NV; j++) {
         voice_t *v = &snd.v[j];
         uint32_t inc0, inc1, inc2, m, ph0, ph1, ph2;
@@ -360,7 +402,12 @@ static void app_audio(int32_t *out, uint32_t n)
         v->ph[2] = ph2;
         v->gprev = gt;                           /* (the ramp's rounding never accumulates) */
     }
-    if (set.filter < FILT_OPEN) {
+    if (set.lfo_rate && set.lfo_rate <= BEAT_MAX) {
+        int32_t a[3];
+        snd_lfo_coef(a, n);
+        snd_filter(l, n, 0, a);
+        snd_filter(r, n, 1, a);
+    } else if (set.filter < FILT_OPEN) {
         snd_filter(l, n, 0, FILT_A[set.filter]);
         snd_filter(r, n, 1, FILT_A[set.filter]);
     }

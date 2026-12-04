@@ -24,10 +24,11 @@ keys do not mean anything here: in 13EDO there are 13 notes to the octave, not 1
 | **Keys** | Tap: the drone latches (fades in). Tap again: it fades out. A key lights while its drone is latched |
 | **KNOB 1, 2, 3, 4** | The wave mix: sine, triangle, sawtooth, square, 0–100 % each (above 100 % in all, scaled down: no clipping) |
 | **SELECT** | Fade time, in and out: 0.10 s … 60 s |
-| **ALGORITHM** | Beating, 0–4 Hz: each drone's three oscillators sit at f − b, f, f + b, so it swells b times a second (with a smaller ripple between), at every pitch alike |
-| **PRESETS** | Low-pass filter, 40 Hz … 20 kHz, or OPEN |
+| **ALGORITHM** | Beating, 0.01–4 Hz (0.01 Hz steps up to 0.10): each drone's three oscillators sit at f − b, f, f + b, so it swells b times a second (with a smaller ripple between), at every pitch alike |
+| **PRESETS** | Low-pass filter, 40 Hz … 20 kHz, or OPEN (while the filter LFO is off) |
 | **OCT− / OCT+** | New drones an octave lower / higher (±2); latched drones keep their pitch |
 | **FX** | The reverb page: KNOB 1–4 become REVERB level, DECAY, TONE (dark … bright), PRE-delay (0–250 ms); FX again: back to the wave mix |
+| **LFO** | The filter LFO page: KNOB 1–4 become RATE (OFF, 0.01–4 Hz, the steps of BEAT), LOW and HIGH (the sweep's ends; HIGH below LOW sweeps downwards), SHAPE (sine, triangle, random); LFO again: back to the wave mix. The LFO LED stays lit while the LFO runs |
 | **HOME** | All drones off (they fade out) |
 | **SAVE** | Tap: keep the settings. Hold: the defaults (not saved until the next tap) |
 | **MASTER** | Output level |

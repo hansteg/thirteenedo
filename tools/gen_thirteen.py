@@ -18,6 +18,9 @@ Writes, as exact integers:
                          the cutoffs FILT_HZ[i] = 40 x 500^(i / 100) Hz (40 Hz .. 20 kHz); i = 100 means open (bypass)
   FILT_HZ[FILT_N]        those cutoffs in Hz (the screen)
   FADE_MS[FADE_N]        the fade times (attack and release) the SELECT encoder steps through
+  RATE_CHZ[RATE_N]       the rates BEAT and the filter LFO step through, centi-Hz: OFF, 0.01 .. 0.10 in 0.01, then
+                         coarser up to 4 Hz (fine where slow beating lives)
+  RATE_INC[RATE_N]       those rates as phase increments per sample (Q32)
   DOT_X[13], DOT_Y[13]   the 13-step circle on the screen: offsets from its centre, step 0 at the top, clockwise
   PAN_L[NV], PAN_R[NV]   the voices' places in the stereo field, equal power, Q15: voice j alternates left and right of
                          the centre, further out as j grows (the first drones near the middle, a full cluster wide)
@@ -36,6 +39,8 @@ FILT_N = 101
 FADE_MS = [100, 200, 300, 500, 750, 1000, 1500, 2000, 3000, 4000, 5000, 6000, 8000, 10000, 12000, 15000, 20000,
            25000, 30000, 40000, 50000, 60000]
 DOT_R = 44
+RATE_CHZ = ([0] + list(range(1, 11)) + list(range(12, 21, 2)) + list(range(25, 51, 5)) + list(range(60, 101, 10))
+            + list(range(120, 201, 20)) + list(range(250, 401, 50)))
 NV = 27
 SOFT_N = 4096
 SOFT_IN = 8 * 32768                   # the table's input range
@@ -108,6 +113,9 @@ def main():
     out.append(arr("FILT_A[FILT_N][3]", "int32_t", fa, 4))
     out.append(arr("FILT_HZ[FILT_N]", "uint32_t", fh))
     out.append(arr("FADE_MS[FADE_N]", "uint32_t", [f"{v}u" for v in FADE_MS]))
+    out.append(f"#define RATE_N {len(RATE_CHZ)}u")
+    out.append(arr("RATE_CHZ[RATE_N]", "uint16_t", [f"{v}u" for v in RATE_CHZ], 18))
+    out.append(arr("RATE_INC[RATE_N]", "uint32_t", [f"{inc_of(v / 100.0)}u" for v in RATE_CHZ], 9))
     dx = [int(round(DOT_R * math.sin(2 * math.pi * i / 13))) for i in range(13)]
     dy = [int(round(-DOT_R * math.cos(2 * math.pi * i / 13))) for i in range(13)]
     out.append(arr("DOT_X[13]", "int8_t", dx, 13))
