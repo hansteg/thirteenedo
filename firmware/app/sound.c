@@ -1,0 +1,333 @@
+/* SPDX-License-Identifier: GPL-3.0-only
+ * Copyright (C) 2026 Hans Tammen */
+/* The audio ISR (docs/SPEC.md "The sound"): eight latched drone voices in 13EDO around C4 = 261.63 Hz.
+ *
+ * Each voice is a pair of twins: two interpolating wavetable oscillators a beat apart (f - b/2 and f + b/2, b from
+ * ALGORITHM), so every drone beats at the same rate whatever its pitch. Both read the same table: the wave mix
+ * (KNOB 1..4) summed once in the main loop into one band-limited table per mip level (snd_mix_build), double-buffered
+ * and handed to the ISR at a block's start, so the mix costs nothing per sample. A voice picks its mip from its upper
+ * twin's increment (no harmonic of the table above 19 kHz for any pitch it plays).
+ *
+ * The envelope is linear in Q24 (0 .. ENV_ONE), squared for the gain (a straight line in amplitude fades too fast at
+ * the end; its square sounds even), interpolated across the block. Fades in and out take FADE_MS[set.fade] from
+ * silence to full and back. A voice taken for a new drone while it sounds (all eight busy) fades out in STEAL_MS
+ * first, then starts the new pitch: no click.
+ *
+ * Voices are spread across the stereo field (PAN_*), then the shared low-pass (a zero-delay-feedback state-variable
+ * filter, 12 dB, Q 0.707, one per channel; bypassed when open) then the level (MASTER pot).
+ *
+ * Main loop -> ISR: a ring of toggle requests (a step to latch or release, CMD_ALL_OFF), stop_req, comb_req, gain_q8.
+ * ISR -> main loop: pub_* (each voice's step, state and level) for the screen and the LEDs. */
+#define NV 8u
+#define ENV_ONE (1 << 24)
+#define ENV_PER_MS 12173921u     /* 2^24 blocks-per-ms reciprocal: ENV_ONE / (ms x FS / 1000 / CTL) = this / ms */
+#define STEAL_MS 12u
+#define VOICE_Q15 7209           /* 0.22 a voice at full level: eight in unison stay below full scale (mostly) */
+#define CMD_ALL_OFF 100
+#define RQ_N 16u
+#define BEAT_INC_PER_STEP 2435u  /* half of 0.05 Hz as an increment: 0.025 x 2^32 / 44100 */
+
+typedef struct {
+    uint32_t ph[2];              /* the twins' phases, Q32 */
+    uint32_t inc;                /* the pitch's increment (STEP_INC) */
+    int32_t env;                 /* Q24 */
+    int32_t gprev;               /* the gain at the end of the last block, Q15 */
+    uint32_t seq;                /* when it was latched (the oldest is stolen first) */
+    int8_t id;                   /* its 13EDO step (STEP_LO..STEP_HI) */
+    int8_t pend;                 /* a step waiting for this voice to fade out (when pending) */
+    uint8_t pending;             /* (all-zero voice: silent, nothing pending: the pool's and .bss's empty state) */
+    uint8_t held;                /* latched: fading in or sounding */
+} voice_t;
+
+static struct {
+    voice_t v[NV];
+    uint32_t seq;
+    int32_t f_ic1[2], f_ic2[2];  /* the filter's states, left and right */
+    int32_t g_last;              /* the master gain of the last block, Q8 */
+    uint8_t cur;                 /* the comb buffer the voices read */
+    uint8_t rq_tail;             /* ISR: the next request to take */
+    volatile uint8_t rq_head;    /* main loop: the next free entry */
+    volatile int8_t rq[RQ_N];    /* toggle requests: a step, or CMD_ALL_OFF */
+    volatile uint8_t stop_req;   /* main loop -> ISR: silence at once (app_audio_stop) */
+    volatile uint8_t comb_req;   /* main loop -> ISR: 1 + the comb buffer to use from now on, 0 = none */
+    volatile int32_t gain_q8;    /* main loop -> ISR: MASTER, 0..256 */
+    volatile int8_t pub_id[NV];  /* ISR -> main loop: each voice's step */
+    volatile uint8_t pub_state[NV];   /* 0 silent, 1 fading out, 2 latched */
+    volatile uint8_t pub_lvl[NV];     /* its level, 0..255 */
+    volatile uint32_t pub_steals;     /* latched drones taken for new ones since boot */
+    volatile uint32_t pub_blocks;     /* blocks rendered since boot (the tests) */
+} snd = {.gain_q8 = 256};
+
+static int16_t snd_comb[2][WT_MIPS][WT_N] __attribute__((section(".pool")));   /* the mixed tables, double-buffered */
+
+/* the stereo spread: voices alternate left and right of the centre, more as more sound (equal power, Q15) */
+static const int16_t PAN_L[NV] = {25080, 21063, 26722, 19260, 28160, 17305, 29387, 15212};
+static const int16_t PAN_R[NV] = {21063, 25080, 19260, 26722, 17305, 28160, 15212, 29387};
+
+/* ------------------------------------------------------- main-loop side --- */
+/* the four waves summed into one table per mip, in the buffer the ISR is not reading; the gains add up to at most
+ * 100 % (a mix above that is scaled down, so turning a second wave up never clips) */
+static void snd_mix_build(uint32_t buf, const uint8_t *mix)
+{
+    int32_t g[NWAVES];
+    uint32_t w, m, i, sum = 0;
+    for (w = 0; w < NWAVES; w++)
+        sum += mix[w];
+    for (w = 0; w < NWAVES; w++)                 /* Q15 */
+        g[w] = (int32_t)((uint32_t)mix[w] * 32768u / (sum > 100u ? sum : 100u));
+    for (m = 0; m < WT_MIPS; m++)
+        for (i = 0; i < WT_N; i++) {
+            int32_t s = 0;
+            for (w = 0; w < NWAVES; w++)
+                s += WT[w][m][i] * g[w];
+            s >>= 15;
+            snd_comb[buf][m][i] = (int16_t)(s > 32767 ? 32767 : s < -32767 ? -32767 : s);
+        }
+}
+
+/* a new mix: built into the free buffer and handed over (at most one hand-over in flight); 1 = done or nothing to do,
+ * 0 = the last one is not taken yet (call again next frame) */
+static int snd_mix_update(void)
+{
+    static uint8_t last[NWAVES], built;
+    uint32_t w, b;
+    int same = built;
+    for (w = 0; w < NWAVES; w++)
+        same &= last[w] == set.mix[w];
+    if (same)
+        return 1;
+    if (snd.comb_req)
+        return 0;
+    b = built ? 1u - snd.cur : 0u;               /* boot: buffer 0, before the audio starts */
+    snd_mix_build(b, set.mix);
+    for (w = 0; w < NWAVES; w++)
+        last[w] = set.mix[w];
+    if (!built) {
+        snd.cur = (uint8_t)b;
+        built = 1;
+    } else
+        snd.comb_req = (uint8_t)(b + 1u);
+    return 1;
+}
+
+static int snd_request(int32_t cmd)              /* a toggle (a step) or CMD_ALL_OFF; 0 = the ring is full */
+{
+    uint8_t h = snd.rq_head, nh = (uint8_t)((h + 1u) % RQ_N);
+    if (nh == snd.rq_tail)
+        return 0;
+    snd.rq[h] = (int8_t)cmd;
+    snd.rq_head = nh;
+    return 1;
+}
+
+/* ------------------------------------------------------------ ISR side --- */
+static __attribute__((noinline)) void voice_start(uint32_t j, int32_t id)   /* a silent voice takes a step */
+{
+    voice_t *v = &snd.v[j];
+    v->id = (int8_t)id;
+    v->inc = STEP_INC[id - STEP_LO];
+    v->ph[0] = 0;
+    v->ph[1] = 0x40000000u;                      /* the twins a quarter apart: no doubled attack transient */
+    v->env = 0;
+    v->gprev = 0;
+    v->held = 1;
+    v->pending = 0;
+    v->seq = ++snd.seq;
+}
+
+static __attribute__((noinline)) void snd_toggle(int32_t id)
+{
+    uint32_t j, best = NV;
+    int32_t lo;
+    if (id < STEP_LO || id > STEP_HI)
+        return;
+    for (j = 0; j < NV; j++) {                   /* latched: release it; a step waiting for a voice: forget it */
+        voice_t *v = &snd.v[j];
+        if (v->held && v->id == id) {
+            v->held = 0;
+            return;
+        }
+        if (v->pending && v->pend == id) {
+            v->pending = 0;
+            return;
+        }
+    }
+    for (j = 0; j < NV; j++)                     /* still fading out: latch it again from where it is */
+        if (!snd.v[j].held && snd.v[j].env && snd.v[j].id == id && !snd.v[j].pending) {
+            snd.v[j].held = 1;
+            snd.v[j].seq = ++snd.seq;
+            return;
+        }
+    for (j = 0; j < NV; j++)                     /* a silent voice */
+        if (!snd.v[j].held && !snd.v[j].env && !snd.v[j].pending) {
+            voice_start(j, id);
+            return;
+        }
+    lo = ENV_ONE + 1;                            /* the quietest fading voice */
+    for (j = 0; j < NV; j++)
+        if (!snd.v[j].held && !snd.v[j].pending && snd.v[j].env < lo) {
+            lo = snd.v[j].env;
+            best = j;
+        }
+    if (best == NV) {                            /* all eight latched: the oldest goes */
+        uint32_t old = 0xFFFFFFFFu;
+        for (j = 0; j < NV; j++)
+            if (!snd.v[j].pending && snd.v[j].seq < old) {
+                old = snd.v[j].seq;
+                best = j;
+            }
+        if (best == NV)
+            return;                              /* every voice already waits for a step */
+        snd.pub_steals++;
+    }
+    snd.v[best].held = 0;
+    snd.v[best].pend = (int8_t)id;               /* a quick fade, then the new step (snd_control) */
+    snd.v[best].pending = 1;
+}
+
+static __attribute__((noinline)) void snd_silence(void)
+{
+    uint32_t j;
+    for (j = 0; j < NV; j++) {
+        snd.v[j].env = snd.v[j].gprev = 0;
+        snd.v[j].held = 0;
+        snd.v[j].pending = 0;
+        snd.pub_state[j] = snd.pub_lvl[j] = 0;
+    }
+    snd.f_ic1[0] = snd.f_ic1[1] = snd.f_ic2[0] = snd.f_ic2[1] = 0;
+    snd.rq_tail = snd.rq_head;                   /* requests made before the stop are void */
+}
+
+static void snd_requests(void)                   /* at a block's start: what the main loop asked */
+{
+    if (snd.stop_req) {
+        snd.stop_req = 0;
+        snd_silence();
+        return;
+    }
+    if (snd.comb_req) {
+        snd.cur = (uint8_t)(snd.comb_req - 1u);
+        snd.comb_req = 0;
+    }
+    while (snd.rq_tail != snd.rq_head) {
+        int32_t c = snd.rq[snd.rq_tail];
+        snd.rq_tail = (uint8_t)((snd.rq_tail + 1u) % RQ_N);
+        if (c == CMD_ALL_OFF) {
+            uint32_t j;
+            for (j = 0; j < NV; j++) {
+                snd.v[j].held = 0;
+                snd.v[j].pending = 0;
+            }
+        } else
+            snd_toggle(c);
+    }
+}
+
+static void snd_control(voice_t *v, uint32_t j, int32_t step)   /* once per block: the envelope */
+{
+    int32_t e = v->env;
+    if (v->held) {
+        e += step;
+        if (e > ENV_ONE)
+            e = ENV_ONE;
+    } else if (e) {
+        e -= v->pending ? (int32_t)(ENV_PER_MS / STEAL_MS) : step;
+        if (e < 0)
+            e = 0;
+    }
+    v->env = e;
+    if (!e && v->pending && !v->held)  /* the stolen voice is silent: its new step starts */
+        voice_start(j, v->pend);
+    snd.pub_id[j] = v->id;
+    snd.pub_state[j] = v->held ? 2u : v->env ? 1u : 0u;
+    snd.pub_lvl[j] = (uint8_t)(v->env >> 16);
+}
+
+static __attribute__((noinline)) void snd_filter(int32_t *x, uint32_t n, uint32_t ch, const int32_t *a)
+{                                                /* the ZDF state-variable low-pass, in place */
+    int32_t ic1 = snd.f_ic1[ch], ic2 = snd.f_ic2[ch];
+    uint32_t i;
+    for (i = 0; i < n; i++) {
+        int32_t v3 = x[i] - ic2;
+        int32_t v1 = (int32_t)(((int64_t)a[0] * ic1 + (int64_t)a[1] * v3) >> 16);
+        int32_t v2 = ic2 + (int32_t)(((int64_t)a[1] * ic1 + (int64_t)a[2] * v3) >> 16);
+        ic1 = 2 * v1 - ic1;
+        ic2 = 2 * v2 - ic2;
+        x[i] = v2;
+    }
+    snd.f_ic1[ch] = ic1;
+    snd.f_ic2[ch] = ic2;
+}
+
+static void app_audio(int32_t *out, uint32_t n)
+{
+    int32_t l[CTL], r[CTL];
+    uint32_t i, j, pkt, dh, ms;
+    int32_t g0, g1, step;
+    while (midi_in_take(&pkt, 0))                /* no MIDI in (docs/SPEC.md): drained so the ring never fills */
+        ;
+    snd_requests();
+    if (n > CTL)
+        n = CTL;
+    for (i = 0; i < n; i++)
+        l[i] = r[i] = 0;
+    ms = FADE_MS[set.fade < FADE_N ? set.fade : 0];
+    step = (int32_t)(ENV_PER_MS / ms);           /* one divide a block */
+    if (step < 1)
+        step = 1;
+    dh = (uint32_t)(set.beat <= BEAT_MAX ? set.beat : BEAT_MAX) * BEAT_INC_PER_STEP;
+    for (j = 0; j < NV; j++) {
+        voice_t *v = &snd.v[j];
+        uint32_t inc0, inc1, m, ph0, ph1;
+        int32_t e15, g, gt, dg, gl, gr;
+        const int16_t *t;
+        snd_control(v, j, step);
+        e15 = v->env >> 9;                       /* Q15 */
+        g = (int32_t)(((e15 * e15) >> 15) * VOICE_Q15 >> 15);
+        if (!g && !v->gprev)
+            continue;
+        inc0 = v->inc - dh;
+        inc1 = v->inc + dh;
+        for (m = 0; m < WT_MIPS - 1u && MIP_TOP_INC[m] < inc1; m++)
+            ;
+        t = snd_comb[snd.cur][m];
+        gt = g;
+        dg = (gt - v->gprev) / (int32_t)CTL;     /* (CTL: a power of two, a shift) */
+        g = v->gprev;
+        gl = PAN_L[j];
+        gr = PAN_R[j];
+        ph0 = v->ph[0];
+        ph1 = v->ph[1];
+        for (i = 0; i < n; i++) {
+            uint32_t p0 = ph0 >> (32u - WT_BITS), p1 = ph1 >> (32u - WT_BITS);
+            int32_t a = t[p0], b = t[(p0 + 1u) & (WT_N - 1u)], c = t[p1], d = t[(p1 + 1u) & (WT_N - 1u)], s;
+            s = a + (((b - a) * (int32_t)((ph0 >> (16u - WT_BITS)) & 0xFFFFu)) >> 16);
+            s += c + (((d - c) * (int32_t)((ph1 >> (16u - WT_BITS)) & 0xFFFFu)) >> 16);
+            ph0 += inc0;
+            ph1 += inc1;
+            g += dg;
+            s = (s >> 1) * g >> 15;              /* the twins' average, then the gain */
+            l[i] += s * gl >> 15;
+            r[i] += s * gr >> 15;
+        }
+        v->ph[0] = ph0;
+        v->ph[1] = ph1;
+        v->gprev = gt;                           /* (the ramp's rounding never accumulates) */
+    }
+    if (set.filter < FILT_OPEN) {
+        snd_filter(l, n, 0, FILT_A[set.filter]);
+        snd_filter(r, n, 1, FILT_A[set.filter]);
+    }
+    g0 = snd.g_last;
+    g1 = snd.gain_q8;
+    snd.g_last = g1;
+    for (i = 0; i < n; i++) {
+        int32_t g = (g0 * (int32_t)(CTL - i) + g1 * (int32_t)i) >> 5;
+        int32_t sl = l[i] * g >> 8, sr = r[i] * g >> 8;
+        out[2u * i] = sl > 32767 ? 32767 : sl < -32767 ? -32767 : sl;
+        out[2u * i + 1u] = sr > 32767 ? 32767 : sr < -32767 ? -32767 : sr;
+    }
+    snd.pub_blocks++;
+}
+
+static void app_audio_stop(void) { snd.stop_req = 1; }

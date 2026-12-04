@@ -1,0 +1,409 @@
+/* SPDX-License-Identifier: GPL-3.0-only
+ * Copyright (C) 2026 M-Vave-OP1 contributors
+ * Copyright (C) 2026 Hans Tammen */
+/* Host test of Thirteen (firmware/app/) on the host platform (tests/host_platform.h): the screen (drawn, lazy, the
+ * layout lint at the widest values), the controls of docs/SPEC.md's table, the LEDs, the settings record, and the
+ * sound: the 13EDO pitches (C3, C4 = 261.63 Hz, C5 and a step), latch and release to exact silence, no clicks, the
+ * wave mix, the twins' beating, the low-pass, eight voices and the ninth, ALL OFF, app_audio_stop. Screens in
+ * build/shots/. Prove each new check can fail (break the code once, watch it go red).
+ *   cc -O1 -Ibuild/gen -Ifirmware/src -Ifirmware/app -Itests -o build/host/app_test tests/app_test.c -lm
+ *   build/host/app_test */
+#include "host_platform.h"
+#include <math.h>
+
+static int failed;
+static void check(const char *what, int ok)
+{
+    printf("%-64s %s\n", what, ok ? "ok" : "FAIL");
+    failed += !ok;
+}
+
+static void frames(uint32_t n)
+{
+    while (n--)
+        host_frame();
+}
+
+static void press(uint32_t b)                    /* a tap: down one frame, up the next */
+{
+    host_press(b, 1);
+    host_frame();
+    host_press(b, 0);
+    host_frame();
+}
+
+static void key(uint32_t k)                      /* a key tapped */
+{
+    fm1_in.notes |= 1u << k;
+    host_frame();
+    fm1_in.notes &= ~(1u << k);
+    host_frame();
+}
+
+static void lint(const char *what)
+{
+    check(what, host_clipped == 0u);
+    if (host_clipped)
+        printf("  (%u, the last: %s)\n", host_clipped, host_clip_what);
+    host_clipped = 0;
+}
+
+#define SEC 44100u
+static int32_t buf[2 * 4 * SEC];                 /* up to 4 s, stereo */
+
+static void render(uint32_t n)                   /* n frames (a multiple of CTL), the main loop every ~16 ms */
+{
+    uint32_t i;
+    for (i = 0; i < n; i += 704u) {              /* 22 blocks = 16 ms */
+        uint32_t m = n - i < 704u ? n - i : 704u;
+        host_render(buf + 2u * i, m);
+        host_frame();
+    }
+}
+
+static int32_t peak(uint32_t from, uint32_t n)
+{
+    int32_t p = 0;
+    uint32_t i;
+    for (i = from; i < from + n; i++) {
+        int32_t a = buf[2u * i] < 0 ? -buf[2u * i] : buf[2u * i];
+        int32_t b = buf[2u * i + 1u] < 0 ? -buf[2u * i + 1u] : buf[2u * i + 1u];
+        p = a > p ? a : p;
+        p = b > p ? b : p;
+    }
+    return p;
+}
+
+static int32_t max_jump(uint32_t n)              /* the largest step between neighbouring samples (a click) */
+{
+    int32_t m = 0;
+    uint32_t i;
+    for (i = 1; i < n; i++) {
+        int32_t d = buf[2u * i] - buf[2u * i - 2u];
+        d = d < 0 ? -d : d;
+        m = d > m ? d : m;
+    }
+    return m;
+}
+
+static double freq_of(uint32_t from, uint32_t n)   /* rising zero crossings, interpolated, left channel */
+{
+    double first = -1, last = -1;
+    uint32_t i, c = 0;
+    for (i = from + 1u; i < from + n; i++) {
+        int32_t a = buf[2u * (i - 1u)], b = buf[2u * i];
+        if (a < 0 && b >= 0) {
+            double t = (double)(i - 1u) + (double)(-a) / (double)(b - a);
+            if (first < 0)
+                first = t;
+            else
+                c++;
+            last = t;
+        }
+    }
+    return c ? (double)c * SEC / (last - first) : 0;
+}
+
+static double hf(uint32_t from, uint32_t n)      /* high-frequency energy: the mean of the first difference */
+{
+    double s = 0;
+    uint32_t i;
+    for (i = from + 1u; i < from + n; i++)
+        s += fabs((double)(buf[2u * i] - buf[2u * i - 2u]));
+    return s / n;
+}
+
+static uint32_t held(void) { return voices_held(); }
+
+static void quiet(void)                          /* every voice gone, the settings as at power-on */
+{
+    app_audio_stop();
+    render(CTL);
+    set_defaults();
+    set.beat = 0;
+    set.fade = 0;                                /* 0.1 s: the tests do not wait */
+    host_frame();
+    render(CTL * 4u);
+}
+
+/* ---------------------------------------------------------------- screen --- */
+static void screen(void)
+{
+    host_boot();
+    host_frame();
+    check("boot: the power-on note (name and version)", msg_on());
+    lint("boot: layout lint");
+    host_png("build/shots/main.png");
+    host_frame();
+    check("lazy: nothing changed, nothing sent to the panel", host_blits == 0u);
+    frames(200);
+    check("the power-on note ends", !msg_on());
+
+    host_turn(EN_K1, -50);
+    host_turn(EN_K2, 30);
+    host_turn(EN_K3, 10);
+    host_turn(EN_K4, 99);
+    host_frame();
+    check("KNOB 1..4: sine 0, tri 60, saw 20, square 100 (2 % a detent, clamped)",
+          set.mix[0] == 0u && set.mix[1] == 60u && set.mix[2] == 20u && set.mix[3] == 100u);
+    check("KNOB 1..4: the bars redrawn", host_blits > 0u);
+    host_turn(EN_SELECT, -99);
+    host_turn(EN_ALGO, 99);
+    host_turn(EN_PRESET, -200);
+    host_frame();
+    check("SELECT, ALGO, PRESETS clamped: 0.10 s, 4.00 Hz, 40 Hz",
+          set.fade == 0u && set.beat == BEAT_MAX && set.filter == 0u);
+    lint("layout lint at the edges");
+    {
+        static const uint8_t F[] = {3, 4, 9, 12, 21};
+        uint32_t i;
+        for (i = 0; i < sizeof F; i++) {         /* every kind of fade text, the widest filter texts */
+            set.fade = F[i];
+            set.filter = (uint8_t)(70u + i * 7u);
+            host_frame();
+        }
+        lint("layout lint: fades 0.50 s .. 60 s, filters in kHz");
+    }
+    {
+        char a[16], b[16], c[16], d[16];
+        fmt_fade(a, 4);
+        fmt_fade(b, 6);
+        fmt_fade(c, 13);
+        fmt_beat(d, 10);
+        check("texts: \"0.75 s\", \"1.5 s\", \"10 s\", \"0.50 Hz\"",
+              str_eq(a, "0.75 s") && str_eq(b, "1.5 s") && str_eq(c, "10 s") && str_eq(d, "0.50 Hz"));
+        fmt_filter(a, FILT_OPEN);
+        fmt_filter(b, 0);
+        fmt_chz(c, STEP_CHZ[0 - STEP_LO]);
+        check("texts: \"OPEN\", \"40 Hz\", \"261.6 Hz\"", str_eq(a, "OPEN") && str_eq(b, "40 Hz") && str_eq(c, "261.6 Hz"));
+    }
+    press(B_OCTUP);
+    press(B_OCTUP);
+    press(B_OCTUP);
+    check("OCT+: +2 at most", set.oct == 2);
+    check("OCT+: its LED lit", host_led[panel.btn[B_OCTUP]] && !host_led[panel.btn[B_OCTDN]]);
+    press(B_OCTDN);
+    press(B_OCTDN);
+    check("OCT-: back to 0", set.oct == 0);
+
+    set_defaults();
+    host_frame();
+    key(13);
+    key(16);
+    render(SEC / 4u);
+    host_frame();
+    check("keys: two drones latched, the band says 2/8", held() == 2u);
+    check("keys: their LEDs lit (and only theirs)", host_led[14u + 13u] && host_led[14u + 16u] && !host_led[14u + 14u]);
+    check("HOME: lit while drones sound", host_led[panel.btn[B_HOME]]);
+    lint("layout lint: playing");
+    host_png("build/shots/playing.png");
+}
+
+/* ----------------------------------------------------------------- sound --- */
+static void sound(void)
+{
+    double f;
+    int32_t p;
+    quiet();
+    key(13);
+    render(SEC / 2u);
+    f = freq_of(SEC / 4u, SEC / 4u);
+    check("key 13 at OCT 0: C4 = 261.63 Hz", fabs(f - 261.63) < 0.2);
+    if (fabs(f - 261.63) >= 0.2)
+        printf("  (%.3f Hz)\n", f);
+    key(13);
+    render(SEC / 2u);
+    check("key 13 again: released to exact silence", peak(SEC / 4u, SEC / 4u) == 0 && held() == 0u);
+
+    key(0);
+    render(SEC / 2u);
+    f = freq_of(SEC / 4u, SEC / 4u);
+    check("key 0: C3 = 130.81 Hz (the lowest key)", fabs(f - 130.815) < 0.2);
+    key(0);
+    key(26);
+    render(SEC / 2u);
+    f = freq_of(SEC / 4u, SEC / 4u);
+    check("key 26: C5 = 523.26 Hz (the highest key)", fabs(f - 523.26) < 0.3);
+    key(26);
+    key(14);
+    render(SEC / 2u);
+    f = freq_of(SEC / 4u, SEC / 4u);
+    check("key 14: one 13EDO step above C4 (276.0 Hz, 92.3 cents)", fabs(f - 261.63 * pow(2, 1.0 / 13)) < 0.2);
+    key(14);
+    press(B_OCTUP);
+    key(13);
+    render(SEC / 2u);
+    f = freq_of(SEC / 4u, SEC / 4u);
+    check("OCT+ then key 13: C5", fabs(f - 523.26) < 0.3);
+    check("C5 at OCT +1: key 13's LED lit", host_led[14u + 13u]);
+    press(B_OCTDN);
+    check("at OCT 0 key 13 is C4: its LED dark, C5 shows on key 26", !host_led[14u + 13u] && host_led[14u + 26u]);
+    key(26);                                     /* releases C5 from OCT 0 */
+    render(SEC / 2u);
+    check("released from its own octave", held() == 0u && peak(SEC / 4u, SEC / 4u) == 0);
+
+    /* fades: no click in, none out, at the shortest fade */
+    key(13);
+    render(SEC / 4u);
+    check("fade in (0.1 s): no click", max_jump(SEC / 4u) < 1200);
+    key(13);
+    render(SEC / 4u);
+    check("fade out (0.1 s): no click", max_jump(SEC / 4u) < 1200);
+    set.fade = 9;                                /* 4 s */
+    key(13);
+    render(SEC);
+    p = peak(SEC - 2048u, 2048u);
+    render(SEC * 3u + SEC / 2u);
+    check("fade in 4 s: still rising after 1 s, full after 4", p > 0 && p < peak(SEC * 3u, SEC / 2u) / 2);
+    key(13);
+    set.fade = 0;
+    host_frame();
+    render(SEC / 2u);
+
+    /* the mix: sine only is the sine; two waves at 100 % are each scaled to half */
+    check("mix: sine only -> the comb is the sine table", !memcmp(snd_comb[snd.cur][3], WT[W_SINE][3], sizeof WT[0][0]));
+    set.mix[W_SAW] = 100;
+    host_frame();
+    render(CTL);
+    host_frame();
+    {
+        uint32_t i;
+        int ok = 1;
+        for (i = 0; i < WT_N; i++)
+            ok &= abs(snd_comb[snd.cur][2][i] - (WT[W_SINE][2][i] + WT[W_SAW][2][i]) / 2) <= 1;
+        check("mix: sine + saw at 100 % each -> half each (never clips)", ok);
+    }
+    {   /* the saw's mips: no harmonic above 19 kHz for the highest pitch (C5 + 2 octaves = 2093 Hz: mip 6) */
+        double e = 0, hfe = 0;
+        uint32_t i, h;
+        for (h = 10; h < 40; h++) {              /* the table's harmonic content above 19 kHz / 2093 Hz = 9 */
+            double re = 0, im = 0;
+            for (i = 0; i < WT_N; i++) {
+                re += WT[W_SAW][6][i] * cos(2 * M_PI * h * i / WT_N);
+                im += WT[W_SAW][6][i] * sin(2 * M_PI * h * i / WT_N);
+            }
+            hfe += re * re + im * im;
+        }
+        for (i = 0; i < WT_N; i++)
+            e += (double)WT[W_SAW][6][i] * WT[W_SAW][6][i];
+        check("saw, top mip: no harmonics above the 9th (band-limited)", hfe < e * 1e-4);
+    }
+    set.mix[W_SAW] = 0;
+    host_frame();
+
+    /* the beating: two twins b Hz apart sum to an amplitude that swells at b Hz */
+    set.beat = 20;                               /* 1.00 Hz */
+    host_frame();
+    key(13);
+    render(SEC * 2u);
+    {
+        int32_t lo = 1 << 30, hi = 0;
+        uint32_t w;
+        for (w = SEC / 4u; w + 2205u <= SEC * 2u; w += 2205u) {   /* 50 ms windows */
+            int32_t q = peak(w, 2205u);
+            lo = q < lo ? q : lo;
+            hi = q > hi ? q : hi;
+        }
+        check("BEAT 1.00 Hz: the drone swells and almost vanishes", hi > 1000 && lo < hi / 5);
+    }
+    key(13);
+    set.beat = 0;
+    host_frame();
+    render(SEC / 2u);
+
+    /* the low-pass */
+    set.mix[W_SINE] = 0;
+    set.mix[W_SAW] = 100;
+    host_frame();
+    key(20);
+    render(SEC);
+    {
+        double open = hf(SEC / 2u, SEC / 2u), shut;
+        set.filter = 30;                         /* ~260 Hz */
+        host_frame();
+        render(SEC);
+        shut = hf(SEC / 2u, SEC / 2u);
+        check("PRESETS: the low-pass darkens a saw (4x less HF)", open > 4.0 * shut && shut > 0);
+        set.filter = 0;
+        host_frame();
+        render(SEC / 2u);
+        check("PRESETS: the filter at 40 Hz stays stable (no runaway)", peak(SEC / 4u, SEC / 4u) < 20000);
+    }
+    key(20);
+    quiet();
+
+    /* eight voices, then a ninth: the oldest goes, without a click */
+    {
+        uint32_t k, steals = snd.pub_steals;
+        int32_t first;
+        for (k = 0; k < 8u; k++)
+            key(k * 3u);
+        render(SEC / 2u);
+        check("eight keys: eight drones", held() == 8u);
+        check("eight drones of sine: no clipping", peak(0, SEC / 2u) < 32767);
+        first = snd.v[0].id;
+        key(25);
+        render(SEC / 2u);
+        check("a ninth key: still eight, the ninth sounds", held() == 8u);
+        check("a ninth key: the oldest (key 0) gave way", snd.pub_steals == steals + 1u && snd.v[0].id != first);
+        check("a ninth key: the status strip says so", msg_on());
+        check("a ninth key: no click", max_jump(SEC / 2u) < 2500);
+    }
+    press(B_HOME);
+    render(SEC / 2u);
+    check("HOME: all off, to exact silence", held() == 0u && peak(SEC / 4u, SEC / 4u) == 0);
+
+    key(13);
+    render(SEC / 4u);
+    app_audio_stop();
+    render(CTL);
+    check("app_audio_stop: silent at once, nothing latched", peak(0, CTL) == 0 && held() == 0u);
+}
+
+/* ---------------------------------------------------------------- record --- */
+static void record(void)
+{
+    host_boot();
+    set_defaults();
+    set.mix[W_TRI] = 42;
+    set.fade = 15;
+    set.beat = 33;
+    set.filter = 61;
+    set.oct = -1;
+    host_frame();
+    press(B_SAVE);
+    check("SAVE: saved", ui.saved == 1);
+    set_defaults();
+    data_load();
+    check("power-on: the saved settings", set.mix[W_TRI] == 42u && set.fade == 15u && set.beat == 33u &&
+                                          set.filter == 61u && set.oct == -1);
+    host_press(B_SAVE, 1);
+    frames(40);
+    host_press(B_SAVE, 0);
+    host_frame();
+    check("SAVE held: the defaults, not saved", set.mix[W_TRI] == 0u && set.oct == 0);
+    data_load();
+    check("... the record still holds the saved ones", set.mix[W_TRI] == 42u);
+    {
+        settings_t bad;
+        memset(&bad, 0xEE, sizeof bad);
+        store_save(SET_SLOT, APP_ID, &bad, sizeof bad);
+        data_load();
+        check("a damaged record: every value clamped", set.mix[0] <= 100u && set.fade < FADE_N && set.beat <= BEAT_MAX &&
+                                                       set.filter <= FILT_OPEN && set.oct >= -2 && set.oct <= 2);
+        store_save(SET_SLOT, 0x12345678u, &bad, sizeof bad);
+        data_load();
+        check("another app's record: the defaults", set.mix[W_SINE] == 100u && set.fade == 9u);
+    }
+}
+
+int main(void)
+{
+    if (system("mkdir -p build/shots") != 0)
+        return 1;
+    screen();
+    sound();
+    record();
+    printf(failed ? "app test FAILED (%d)\n" : "app test passed\n", failed);
+    return failed != 0;
+}

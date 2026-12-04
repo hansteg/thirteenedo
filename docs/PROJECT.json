@@ -1,0 +1,16 @@
+{
+  "name": "THIRTEEN",
+  "title": "Thirteen",
+  "description": "A latching drone machine in 13EDO around C4 = 261.63 Hz: eight twin-oscillator voices, a four-wave mix, slow beating, a low-pass.",
+  "kind": "synthesizer",
+  "version": "0.1",
+  "authors": "Hans Tammen",
+  "year": 2026,
+  "app_id": "0x7A13ED0F",
+  "features": {
+    "trs_midi": false,
+    "ci": true,
+    "graphify": true
+  },
+  "made": "2026-12-03"
+}

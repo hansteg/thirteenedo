@@ -1,0 +1,66 @@
+# Thirteen
+
+A latching drone machine in **13EDO** (13 equal divisions of the octave) for the **M-VAVE FM-1** pocket synthesizer.
+Tap a key and its drone fades in and keeps sounding; tap it again and it fades out. Up to eight drones at once, each
+a pair of slightly detuned twins that beat slowly against each other, with a four-wave mix, a low-pass and fades
+from a tenth of a second to a minute.
+
+Custom firmware, version 0.1 (in development). The full description: [docs/SPEC.md](docs/SPEC.md).
+
+## Tuning
+
+C4 = 261.63 Hz, and every key is one 13EDO step (≈ 92.3 cents). The FM-1's 27 keys are exactly two 13EDO octaves
+plus one key, so the leftmost key, the middle key (the 14th, the F♯ key) and the rightmost key are C3, C4 and C5
+(130.81, 261.63, 523.25 Hz). OCT− / OCT+ move new drones by whole 13EDO octaves, ±2. The printed black and white
+keys do not mean anything here: in 13EDO there are 13 notes to the octave, not 12.
+
+## Playing it
+
+| Control | What it does |
+| --- | --- |
+| **Keys** | Tap: the drone latches (fades in). Tap again: it fades out. A key lights while its drone is latched |
+| **KNOB 1, 2, 3, 4** | The wave mix: sine, triangle, sawtooth, square, 0–100 % each (above 100 % in all, scaled down: no clipping) |
+| **SELECT** | Fade time, in and out: 0.10 s … 60 s |
+| **ALGORITHM** | Beating: the twins' distance, 0–4 Hz (the same beat rate at every pitch) |
+| **PRESETS** | Low-pass filter, 40 Hz … 20 kHz, or OPEN |
+| **OCT− / OCT+** | New drones an octave lower / higher (±2); latched drones keep their pitch |
+| **HOME** | All drones off (they fade out) |
+| **SAVE** | Tap: keep the settings. Hold: the defaults (not saved until the next tap) |
+| **MASTER** | Output level |
+
+A ninth drone takes the voice of the oldest one, which fades out in a few milliseconds first. OCT− and OCT+ held
+together for 5 seconds is the platform's recovery gesture (boot mode): do not hold them both.
+
+## Build, test, try
+
+```sh
+sh .claude/skills/fm1-platform/scripts/setup_env.sh --emsdk   # once: the JieLi toolchain, SDK files, Emscripten
+./build.sh                                                     # build/firmware.fwsc
+tests/run_tests.sh                                             # host tests, under a minute
+```
+
+GitHub Actions does all three on every push (`.github/workflows/ci.yml`); the package is in the run's **firmware**
+artifact. Details: [BUILDING.md](BUILDING.md).
+
+## Installing
+
+From the command line: `python3 tools/fm1_install.py firmware.fwsc` (needs `mido` and `python-rtmidi`). The way back
+to the official firmware: `python3 tools/fm1_install.py --stock`, or M-VAVE's own updater.
+
+## Safety
+
+The FM-1 has **one firmware bank and no recovery button**. The working order is always **host tests → browser
+emulator → careful install**. The platform keeps the ways back: the boot guard sends the unit to the chip's boot mode
+after two failed boots; OCT− and OCT+ held 5 s does the same on purpose; the update entry accepts a new package over
+USB while the firmware runs. For a first install of a new firmware, have the
+[FM-1-transporter](https://github.com/kurogedelic/FM-1-transporter) at hand and back up the flash first.
+
+## Credits and licence
+
+GPL-3.0-only. Copyright (C) 2026 Hans Tammen. Built on the **FM-1 Firmware Kit**: the platform of
+[Felucca](https://github.com/hugelton/Felucca) (Leo Kuroshita, Hügelton Instruments) as
+[M-Vave-OP1](https://github.com/janschulten/m-vave-op1) runs it, starting from R. Luke DuBois's
+[Looching 2026](https://github.com/rev3rend/looching2026) repository. Details: [LICENSING.md](LICENSING.md).
+
+M-VAVE and FM-1 are trademarks of their respective owners. This firmware is not affiliated with or endorsed by them,
+nor by Hügelton Instruments.

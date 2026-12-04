@@ -1,0 +1,338 @@
+/* SPDX-License-Identifier: GPL-3.0-only
+ * Copyright (C) 2026 Hans Tammen */
+/* The panel (docs/SPEC.md "Controls", "The screen"): the keys latch drones, the encoders set the sound, the LEDs show
+ * what sounds, and one screen: the 13 steps as a circle (what is latched, what still fades out), the fade, beating
+ * and filter, the wave mix as four bars, a status strip. Fixed colours (dark, one amber accent). Every area is drawn
+ * lazily: a signature of what it shows, redrawn on a change or when the platform drew over the screen (app_redraw). */
+#define C_BG RGB(14, 14, 18)
+#define C_SURF RGB(34, 34, 42)
+#define C_TEXT RGB(240, 240, 240)
+#define C_MID RGB(150, 150, 160)
+#define C_DIM RGB(70, 70, 82)
+#define C_ACC RGB(255, 170, 40)
+#define C_FADE RGB(140, 92, 28)
+
+enum { A_BAND, A_CIRCLE, A_PARAMS, A_MIX, A_STATUS, NAREAS };
+
+#define BAND_H 18
+#define TOP_Y 22                 /* the circle (left) and the three values (right): 22..142 */
+#define TOP_H 120
+#define MIX_Y 146                /* the wave mix: 146..218 */
+#define MIX_H 72
+#define STATUS_Y 222
+#define HOLD_MS 500u             /* SAVE held: the defaults */
+#define MSG_MS 1500u
+#define KEY_MID 13               /* the middle key (k = 13) is C4 at OCT 0: the 27 keys run C3 .. C4 .. C5 */
+#define MIX_STEP 2               /* % a detent */
+
+static struct {
+    uint32_t last_buttons, last_notes;
+    uint32_t down_ms[NB];
+    uint8_t hold_done[NB];
+    const char *msg;
+    uint32_t msg_until;
+    int8_t saved;                /* the last SAVE: 1 saved, -1 failed (the tests) */
+    int8_t last_id;              /* the last step a key toggled (the circle's centre) */
+    uint8_t touched;             /* a key was played since boot */
+    uint32_t frames;
+    int32_t master_q8;
+    uint32_t steals_seen;
+    uint32_t sig[NAREAS];
+} ui = {.master_q8 = 256};
+
+static void msg(const char *s)
+{
+    ui.msg = s;
+    ui.msg_until = fm1_ms + MSG_MS;
+}
+
+static int msg_on(void) { return ui.msg && (int32_t)(ui.msg_until - fm1_ms) > 0; }
+
+static uint32_t fnv(uint32_t h, uint32_t v) { return (h ^ v) * 16777619u; }
+
+static int32_t step_of_key(uint32_t k) { return (int32_t)k - KEY_MID + 13 * set.oct; }
+
+static uint32_t pc_of(int32_t id) { return (uint32_t)(((id % 13) + 13) % 13); }   /* its place in the octave */
+
+static uint32_t held_mask(void)                  /* bit pc: a latched voice on that step of the octave */
+{
+    uint32_t j, m = 0;
+    for (j = 0; j < NV; j++)
+        if (snd.pub_state[j] == 2u)
+            m |= 1u << pc_of(snd.pub_id[j]);
+    return m;
+}
+
+static uint32_t fading_mask(void)
+{
+    uint32_t j, m = 0;
+    for (j = 0; j < NV; j++)
+        if (snd.pub_state[j] == 1u)
+            m |= 1u << pc_of(snd.pub_id[j]);
+    return m;
+}
+
+static uint32_t voices_held(void)
+{
+    uint32_t j, n = 0;
+    for (j = 0; j < NV; j++)
+        n += snd.pub_state[j] == 2u;
+    return n;
+}
+
+/* ------------------------------------------------------------- drawing --- */
+static void draw_band(void)                      /* the name, the octave and the voices in use */
+{
+    char b[24];
+    cv_begin(240, BAND_H, C_SURF);
+    cv_text_on(6, 2, &AF_S, APP_NAME, C_TEXT, C_SURF);
+    str_cpy(b, "OCT ", sizeof b);
+    if (set.oct > 0)
+        str_cpy(b + 4, "+", 2);
+    fmt_int(b + str_len(b), set.oct);
+    str_cpy(b + str_len(b), "   ", 4);
+    fmt_int(b + str_len(b), (int32_t)voices_held());
+    str_cpy(b + str_len(b), "/8", 3);
+    cv_text_r(234, 2, &AF_S, b, C_MID, C_SURF);
+    cv_blit(0, 0);
+}
+
+static void draw_circle(void)                    /* x 0..120: the 13 steps, step 0 (C) at the top, clockwise */
+{
+    char b[16];
+    uint32_t i, held = held_mask(), fading = fading_mask();
+    const int32_t cx = 60, cy = 60;
+    cv_begin(120, TOP_H, C_BG);
+    for (i = 0; i < 13u; i++) {
+        int32_t x = cx + DOT_X[i] - 6, y = cy + DOT_Y[i] - 6;
+        if ((held >> i) & 1u)
+            cv_rrect(x, y, 12, 12, 6, C_ACC, C_BG);
+        else if ((fading >> i) & 1u)
+            cv_rrect(x, y, 12, 12, 6, C_FADE, C_BG);
+        else {
+            cv_rrect(x, y, 12, 12, 6, C_DIM, C_BG);
+            cv_rrect(x + 2, y + 2, 8, 8, 4, C_BG, C_DIM);
+        }
+    }
+    if (ui.touched) {                            /* the last step played: its number and frequency */
+        str_cpy(b, "STEP ", sizeof b);
+        fmt_int(b + 5, (int32_t)pc_of(ui.last_id));
+        cv_text_in(cx - 34, cy - 14, 68, &AF_S, b, C_TEXT, C_BG);
+        fmt_chz(b, STEP_CHZ[ui.last_id - STEP_LO]);
+        cv_text_in(cx - 34, cy + 1, 68, &AF_S, b, C_MID, C_BG);
+    } else
+        cv_text_in(cx - 34, cy - 7, 68, &AF_S, "13 EDO", C_MID, C_BG);
+    cv_blit(0, TOP_Y);
+}
+
+static void param_row(int32_t y, const char *enc, const char *val)
+{
+    cv_text_on(6, y, &AF_S, enc, C_MID, C_BG);
+    cv_text_on(6, y + 14, &AF_M, val, C_TEXT, C_BG);
+}
+
+static void draw_params(void)                    /* x 120..240: fade, beating, filter, each with its encoder */
+{
+    char b[16];
+    cv_begin(120, TOP_H, C_BG);
+    fmt_fade(b, set.fade);
+    param_row(4, "FADE  (SELECT)", b);
+    fmt_beat(b, set.beat);
+    param_row(42, "BEAT  (ALGO)", b);
+    fmt_filter(b, set.filter);
+    param_row(80, "FILTER  (PRESET)", b);
+    cv_blit(120, TOP_Y);
+}
+
+static void draw_mix(void)                       /* the four waves: KNOB 1..4 */
+{
+    char b[8];
+    uint32_t w;
+    cv_begin(240, MIX_H, C_BG);
+    cv_rect(6, 0, 228, 1, C_DIM);
+    for (w = 0; w < NWAVES; w++) {
+        int32_t y = 5 + (int32_t)w * 17, bw = 132;
+        cv_text_on(6, y + 1, &AF_S, WAVE_NAME[w], C_MID, C_BG);
+        cv_rect(62, y + 4, bw, 8, C_SURF);
+        if (set.mix[w])
+            cv_rect(62, y + 4, 1 + (bw - 1) * set.mix[w] / MIX_MAX, 8, C_ACC);
+        fmt_int(b, set.mix[w]);
+        str_cpy(b + str_len(b), " %", 3);
+        cv_text_r(234, y + 1, &AF_S, b, C_TEXT, C_BG);
+    }
+    cv_blit(0, MIX_Y);
+}
+
+static void draw_status(void)
+{
+    cv_begin(240, 240 - STATUS_Y, C_SURF);
+    if (msg_on())
+        cv_text_in(0, 2, 240, &AF_S, ui.msg, C_ACC, C_SURF);
+    else
+        cv_text_in(0, 2, 240, &AF_S, "KEYS: LATCH   HOME: ALL OFF", C_MID, C_SURF);
+    cv_blit(0, STATUS_Y);
+}
+
+static uint32_t sig_area(uint32_t a)
+{
+    uint32_t h = 2166136261u, w;
+    switch (a) {
+    case A_BAND:
+        h = fnv(h, (uint32_t)(int32_t)set.oct);
+        h = fnv(h, voices_held());
+        break;
+    case A_CIRCLE:
+        h = fnv(h, held_mask());
+        h = fnv(h, fading_mask());
+        h = fnv(h, ui.touched ? (uint32_t)(int32_t)ui.last_id + 1000u : 0u);
+        break;
+    case A_PARAMS:
+        h = fnv(h, set.fade);
+        h = fnv(h, set.beat);
+        h = fnv(h, set.filter);
+        break;
+    case A_MIX:
+        for (w = 0; w < NWAVES; w++)
+            h = fnv(h, set.mix[w]);
+        break;
+    default:
+        h = fnv(h, msg_on() ? (uint32_t)(uintptr_t)ui.msg : 0u);
+        break;
+    }
+    return h;
+}
+
+static void ui_draw(void)
+{
+    static void (*const DRAW[NAREAS])(void) = {draw_band, draw_circle, draw_params, draw_mix, draw_status};
+    uint32_t a, s;
+    if (app_redraw) {
+        app_redraw = 0;
+        lcd_fill(0, 0, 240, 240, C_BG);
+        for (a = 0; a < NAREAS; a++)
+            ui.sig[a] = ~sig_area(a);
+    }
+    for (a = 0; a < NAREAS; a++)
+        if ((s = sig_area(a)) != ui.sig[a]) {
+            ui.sig[a] = s;
+            DRAW[a]();
+        }
+}
+
+/* ------------------------------------------------------------ controls --- */
+static int32_t clampi(int32_t v, int32_t lo, int32_t hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+static void ui_knobs(void)
+{
+    int32_t s;
+    uint32_t k;
+    if ((s = panel_enc(EN_SELECT)) != 0)
+        set.fade = (uint8_t)clampi(set.fade + s, 0, FADE_N - 1);
+    if ((s = panel_enc(EN_ALGO)) != 0)
+        set.beat = (uint8_t)clampi(set.beat + s, 0, BEAT_MAX);
+    if ((s = panel_enc(EN_PRESET)) != 0)
+        set.filter = (uint8_t)clampi(set.filter + s, 0, FILT_OPEN);
+    for (k = 0; k < NWAVES; k++)
+        if ((s = panel_enc(EN_K1 + k)) != 0)
+            set.mix[k] = (uint8_t)clampi(set.mix[k] + s * MIX_STEP, 0, MIX_MAX);
+}
+
+static void ui_keys(void)                        /* a key pressed: its step latches, or lets go */
+{
+    uint32_t now = fm1_in.notes, pressed = now & ~ui.last_notes, k;
+    ui.last_notes = now;
+    for (k = 0; k < 27u; k++)
+        if ((pressed >> k) & 1u) {
+            int32_t id = step_of_key(k);
+            if (snd_request(id)) {
+                ui.last_id = (int8_t)id;
+                ui.touched = 1;
+            }
+        }
+}
+
+static void ui_save(void)
+{
+    ui.saved = data_save() ? -1 : 1;
+    msg(ui.saved > 0 ? "SAVED" : "SAVE FAILED");
+}
+
+static void ui_buttons(void)
+{
+    uint32_t now = fm1_in.buttons, b, m;
+    uint32_t pressed = now & ~ui.last_buttons, released = ui.last_buttons & ~now;
+    ui.last_buttons = now;
+    for (b = 0; b < NB; b++) {
+        m = panel_mask(b);
+        if (pressed & m) {
+            ui.down_ms[b] = fm1_ms;
+            ui.hold_done[b] = 0;
+            switch (b) {
+            case B_HOME:
+                snd_request(CMD_ALL_OFF);
+                msg("ALL OFF");
+                break;
+            case B_OCTDN:
+            case B_OCTUP:
+                set.oct = (int8_t)clampi(set.oct + (b == B_OCTUP ? 1 : -1), -OCT_MAX, OCT_MAX);
+                break;
+            default:
+                break;
+            }
+        } else if ((now & m) && !ui.hold_done[b] && fm1_ms - ui.down_ms[b] >= HOLD_MS) {
+            ui.hold_done[b] = 1;
+            if (b == B_SAVE) {
+                set_defaults();
+                msg("DEFAULTS (NOT SAVED)");
+            }
+        } else if ((released & m) && b == B_SAVE && !ui.hold_done[b])
+            ui_save();
+    }
+    if (snd.pub_steals != ui.steals_seen) {
+        ui.steals_seen = snd.pub_steals;
+        msg("8 DRONES: THE OLDEST FADES");
+    }
+}
+
+static void ui_master(void)                      /* the MASTER pot as the output level, 0..256 */
+{
+    static int32_t avg = -1;
+    int32_t v;
+    if ((ui.frames & 3u) == 0u && (v = fm1_adc_read(FM1_ADC_MASTER)) >= 0) {
+        int32_t q;
+        avg = avg < 0 ? v << 4 : avg + v - (avg >> 4);
+        q = (avg >> 4) * 257 >> 10;              /* 0..1023 -> 0..256 */
+        if (q - ui.master_q8 > 2 || ui.master_q8 - q > 2 || q == 0 || q >= 256)
+            ui.master_q8 = q > 256 ? 256 : q;
+    }
+    snd.gain_q8 = ui.master_q8;
+}
+
+static void ui_leds(void)                        /* the keys whose step is latched (at this octave), OCT, HOME */
+{
+    uint32_t b, j, k, keys = 0;
+    for (j = 0; j < NV; j++)
+        if (snd.pub_state[j] == 2u) {
+            int32_t kk = snd.pub_id[j] - 13 * set.oct + KEY_MID;
+            if (kk >= 0 && kk < 27)
+                keys |= 1u << kk;
+        }
+    for (k = 0; k < 27u; k++)
+        fm1_led_key(14u + k, (int)((keys >> k) & 1u));
+    for (b = 0; b < NB; b++) {
+        int on = (b == B_OCTDN && set.oct < 0) || (b == B_OCTUP && set.oct > 0) || (b == B_HOME && voices_held());
+        fm1_led_key(panel.btn[b], on);
+    }
+}
+
+static void ui_frame(void)
+{
+    ui.frames++;
+    ui_buttons();
+    ui_keys();
+    ui_knobs();
+    ui_master();
+    snd_mix_update();
+    ui_leds();
+    ui_draw();
+}
