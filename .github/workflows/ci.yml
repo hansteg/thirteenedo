@@ -10,6 +10,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: write                               # the builds branch (below)
+
 jobs:
   build-test:
     runs-on: ubuntu-24.04
@@ -57,3 +60,17 @@ jobs:
             build/emu/
             build/tests.log
           if-no-files-found: ignore
+
+      - name: The package and the emulator on the builds branch (main only, all tests green)
+        if: success() && github.ref == 'refs/heads/main'
+        run: |
+          mkdir -p /tmp/out && cp build/firmware.fwsc /tmp/out/thirteen-dev.fwsc && cp -R build/emu /tmp/out/emu
+          cd /tmp/out
+          echo "Built from ${GITHUB_SHA} by run ${GITHUB_RUN_ID}" > BUILD.txt
+          git init -q -b builds
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -qm "Build of ${GITHUB_SHA}"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" builds
+
