@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Copyright (C) 2026 Hans Tammen
-# A release from a version tag (git tag v0.1 && git push origin v0.1): the release build (APP_VERSION "v0.1",
+# A release from a version tag (git tag v0.1 && git push origin v0.1), or by hand (Actions > release > Run workflow,
+# version 0.1: the tag is made on the default branch): the release build (APP_VERSION "v0.1",
 # build/release-0.1/), the GitHub release with the package, the app, SHA256SUMS and the licences, then the installer
 # site (pages.yml, started here: a release made with the workflow's own token does not start other workflows).
 name: release
@@ -8,6 +9,11 @@ name: release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "the version, X.Y (the tag will be vX.Y)"
+        required: true
 
 permissions:
   contents: write
@@ -17,6 +23,8 @@ jobs:
   release:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      TAG: ${{ github.event_name == 'workflow_dispatch' && format('v{0}', inputs.version) || github.ref_name }}
     steps:
       - uses: actions/checkout@v4
 
@@ -36,15 +44,15 @@ jobs:
         run: sh .claude/skills/fm1-platform/scripts/setup_env.sh
 
       - name: Release build
-        run: ./build.sh --release "${GITHUB_REF_NAME#v}"
+        run: ./build.sh --release "${TAG#v}"
 
       - name: The GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          V="${GITHUB_REF_NAME#v}"
+          V="${TAG#v}"
           cd "build/release-$V"
-          gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --title "Thirteen $V" \
+          gh release create "$TAG" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Thirteen $V" \
             --notes "Thirteen $V for the M-VAVE FM-1. Install it with the web installer: https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/webapp/installer/ (Chrome or Edge), or python3 tools/fm1_install.py thirteen-$V.fwsc." \
             ./*.fwsc ./*-app.bin SHA256SUMS LICENSE LICENSING.md
 
