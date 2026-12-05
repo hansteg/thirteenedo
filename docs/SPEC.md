@@ -24,10 +24,9 @@ square) for all voices, a shared low-pass, a plate reverb, long fades.
 | SAVE | Tap: save the settings. Hold 0.5 s: the defaults (not saved) |
 | MASTER | Output level |
 | ENV | Toggles the waves' LFO page: KNOB 1..4 the LFO rate of SINE, TRI, SAW, SQUARE (OFF and BEAT's rates; the LFOs are sines). LED lit on the page and while any runs |
-| ENV | The same for SAW and SQUARE |
 | PLAY | Starts / stops the random player; LED lit while it runs |
 | SEQ | Toggles the player's page: KNOB 1 EVERY (1, 2, 3, 5, 8, 10, 15, 20, 30, 45 s, 1, 1.5, 2, 3, 4, 5 min), KNOB 2 LENGTH (2, 3, 5, 8, 10, 15, 20, 30, 45 s, 1, 1.5, 2, 3, 4, 5, 7.5, 10 min), KNOB 3 MAX (1..27 notes), KNOB 4 RANGE (1..27 keys) |
-| EDIT, GLO, ARP, REC | Unused |
+| SCL, EDIT, GLO, ARP, REC | Unused |
 | OCT− + OCT+ held 5 s | Reserved by the platform (boot mode, recovery) |
 
 ## The screen
