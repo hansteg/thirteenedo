@@ -279,7 +279,7 @@ static void snd_requests(void)                   /* at a block's start: what the
 
 /* the pulse, once a block: a gate open for pu_len % of each period, its own fade (not FADE), its note set at each
  * period's start (a turned NOTE knob waits for the next pulse); OFF: its last pulse fades out */
-static void snd_pulse(voice_t *v)
+static __attribute__((noinline)) void snd_pulse(voice_t *v)
 {
     uint32_t per = PU_PERIOD_MS[set.pu_speed < PU_SPEED_N ? set.pu_speed : 0u];
     int32_t e = v->env, stepf = (int32_t)(ENV_PER_MS / PU_FADE_MS[set.pu_fade < PU_FADE_N ? set.pu_fade : 0u]);
