@@ -13,10 +13,9 @@
 #define C_FADE RGB(140, 92, 28)
 
 enum { A_BAND, A_CIRCLE, A_PARAMS, A_MIX, A_STATUS, NAREAS };
-enum { PG_WAVES, PG_FX, PG_LFO, PG_SCL, PG_ENV, PG_OVS, PG_OVL, PG_ARP, PG_SEQ, NPAGES };
-/* what KNOB 1..4 set and the lower area shows; SCL: the sine's and the triangle's LFOs, ENV: the sawtooth's and the
- * square's; EDIT (OVS): the overtones' steps, GLO (OVL): their levels; ARP: overtones 1 and 2's LFOs, SEQ: 3 and 4's.
- * SCL, ENV, ARP and SEQ are "pair" pages: KNOB 1 and 3 a rate, KNOB 2 and 4 a shape */
+enum { PG_WAVES, PG_FX, PG_LFO, PG_SCL, PG_ENV, PG_SEQ, NPAGES };   /* what KNOB 1..4 set and the lower area shows;
+                                                 * SCL: the sine's and the triangle's LFOs, ENV: the sawtooth's and the
+                                                 * square's, SEQ: the random player */
 
 #define BAND_H 18
 #define TOP_Y 22                 /* the circle (left) and the three values (right): 22..142 */
@@ -26,7 +25,6 @@ enum { PG_WAVES, PG_FX, PG_LFO, PG_SCL, PG_ENV, PG_OVS, PG_OVL, PG_ARP, PG_SEQ, 
 #define STATUS_Y 222
 #define HOLD_MS 500u             /* SAVE held: the defaults */
 #define MSG_MS 1500u
-#define KEY_MID 13               /* the middle key (k = 13) is C4 at OCT 0: the 27 keys run C3 .. C4 .. C5 */
 #define MIX_STEP 2               /* % a detent */
 #define CPU_SHOW_MS 1000u        /* the band's CPU figure: the highest load of the last second */
 #define SHED_Q8 205              /* load shedding above 80 % (audio_cpu_q8 is /256, averaged over ~93 ms) ... */
@@ -39,7 +37,7 @@ static struct {
     const char *msg;
     uint32_t msg_until;
     int8_t saved;                /* the last SAVE: 1 saved, -1 failed (the tests) */
-    uint8_t page;                /* PG_WAVES, or the page its button toggled */
+    uint8_t page;                /* PG_WAVES; PG_FX, PG_LFO, PG_SCL, PG_ENV (their buttons toggle them) */
     int8_t last_id;              /* the last step a key toggled (the circle's centre) */
     uint8_t touched;             /* a key was played since boot */
     uint32_t frames;
@@ -164,28 +162,11 @@ static const char *const KNOB_NAME[NPAGES][4] = {{"SINE", "TRI", "SAW", "SQUARE"
                                                 {"RATE", "LOW", "HIGH", "SHAPE"},
                                                 {"SINE RATE", "SINE SHAPE", "TRI RATE", "TRI SHAPE"},
                                                 {"SAW RATE", "SAW SHAPE", "SQR RATE", "SQR SHAPE"},
-                                                {"OVT 1", "OVT 2", "OVT 3", "OVT 4"},
-                                                {"OVT 1", "OVT 2", "OVT 3", "OVT 4"},
-                                                {"OVT1 RATE", "OVT1 SHAPE", "OVT2 RATE", "OVT2 SHAPE"},
-                                                {"OVT3 RATE", "OVT3 SHAPE", "OVT4 RATE", "OVT4 SHAPE"}};
+                                                {"EVERY", "LENGTH", "MAX", "RANGE"}};
 
-static int is_pair(void) { return ui.page == PG_SCL || ui.page == PG_ENV || ui.page == PG_ARP || ui.page == PG_SEQ; }
-
-static uint8_t *pair_rate(uint32_t k)            /* a pair page's rate for KNOB k (k even: the first LFO, odd: same) */
-{
-    uint32_t i = (ui.page == PG_ENV || ui.page == PG_SEQ ? 2u : 0u) + (k >> 1);
-    return ui.page == PG_SCL || ui.page == PG_ENV ? &set.wlfo_rate[i] : &set.ov_lfo_rate[i];
-}
-
-static uint8_t *pair_shape(uint32_t k)
-{
-    uint32_t i = (ui.page == PG_ENV || ui.page == PG_SEQ ? 2u : 0u) + (k >> 1);
-    return ui.page == PG_SCL || ui.page == PG_ENV ? &set.wlfo_shape[i] : &set.ov_lfo_shape[i];
-}
+static uint32_t wave_of(uint32_t k) { return (ui.page == PG_ENV ? 2u : 0u) + (k >> 1); }   /* SCL / ENV: k's wave */
 
 static int wlfo_on(uint32_t w) { return set.wlfo_rate[w] != 0u; }
-
-static int olfo_on(uint32_t k) { return set.ov_lfo_rate[k] != 0u; }
 
 static void fmt_cut(char *b, uint32_t i)         /* a cutoff on the PRESETS scale, always in Hz ("20 kHz", not OPEN) */
 {
@@ -209,43 +190,41 @@ static uint32_t knob_val(uint32_t k, uint32_t *max)   /* KNOB k's value on the p
         *max = k == 0u ? BEAT_MAX : k == 3u ? NSHAPES - 1u : FILT_OPEN;
         return k == 0u ? set.lfo_rate : k == 1u ? set.lfo_lo : k == 2u ? set.lfo_hi : set.lfo_shape;
     }
-    if (is_pair()) {                             /* even k: a rate, odd: a shape */
+    if (ui.page == PG_SEQ) {
+        *max = k == 0u ? PL_EVERY_N - 1u : k == 1u ? PL_LENGTH_N - 1u : PL_KEYS;
+        return k == 0u ? set.pl_every : k == 1u ? set.pl_length : k == 2u ? set.pl_max : set.pl_range;
+    }
+    if (ui.page == PG_SCL || ui.page == PG_ENV) {   /* even k: a rate, odd: a shape */
         *max = k & 1u ? NSHAPES - 1u : BEAT_MAX;
-        return k & 1u ? *pair_shape(k) : *pair_rate(k);
-    }
-    if (ui.page == PG_OVS) {
-        *max = OV_STEP_MAX;
-        return set.ov_step[k];
-    }
-    if (ui.page == PG_OVL) {
-        *max = 100u;
-        return set.ov_level[k];
+        return k & 1u ? set.wlfo_shape[wave_of(k)] : set.wlfo_rate[wave_of(k)];
     }
     *max = MIX_MAX;
     return set.mix[k];
 }
 
-static int is_shape(uint32_t k) { return (ui.page == PG_LFO && k == 3u) || (is_pair() && (k & 1u)); }
-
-static int lfo_moves(uint32_t k)                 /* the mix or level page: KNOB k's value is an LFO's just now */
-{
-    return (ui.page == PG_WAVES && wlfo_on(k)) || (ui.page == PG_OVL && olfo_on(k));
-}
+static int is_shape(uint32_t k) { return (ui.page == PG_LFO && k == 3u) || ((ui.page == PG_SCL || ui.page == PG_ENV) && (k & 1u)); }
 
 static void knob_text(char *b, uint32_t k, uint32_t v)
 {
-    if (ui.page == PG_OVS) {
-        fmt_ov_step(b, v);
+    if (ui.page == PG_SEQ) {
+        if (k == 0u)
+            fmt_secs(b, PL_EVERY_S[v < PL_EVERY_N ? v : 0u]);
+        else if (k == 1u)
+            fmt_secs(b, PL_LENGTH_S[v < PL_LENGTH_N ? v : 0u]);
+        else {
+            fmt_int(b, (int32_t)v);
+            str_cpy(b + str_len(b), k == 2u ? (v == 1u ? " NOTE" : " NOTES") : " KEYS", 7);
+        }
         return;
     }
-    if (is_pair()) {
+    if (ui.page == PG_SCL || ui.page == PG_ENV) {
         if (k & 1u)
             str_cpy(b, SHAPE_NAME[v < NSHAPES ? v : 0u], 12);
         else
             fmt_beat(b, v);
         return;
     }
-    if (lfo_moves(k)) {
+    if (ui.page == PG_WAVES && wlfo_on(k)) {
         str_cpy(b, "LFO", 4);
         return;
     }
@@ -269,20 +248,14 @@ static void draw_mix(void)                       /* KNOB 1..4: the four waves, t
     cv_begin(240, MIX_H, C_BG);
     cv_rect(6, 0, 228, 1, ui.page != PG_WAVES ? C_ACC : C_DIM);
     for (k = 0; k < 4u; k++) {
-        int32_t y = 5 + (int32_t)k * 17, bx = 62, bw = 112;
-        if (is_pair()) {                         /* longer labels: a shorter bar */
-            bx = 86;
-            bw = 88;
-        } else if (ui.page == PG_OVS) {          /* a longer value */
-            bx = 50;
-            bw = 84;
-        }
+        int wide = ui.page == PG_SCL || ui.page == PG_ENV;   /* longer labels: a shorter bar */
+        int32_t y = 5 + (int32_t)k * 17, bx = wide ? 86 : 62, bw = wide ? 88 : 112;
         v = knob_val(k, &max);
         cv_text_on(6, y + 1, &AF_S, KNOB_NAME[ui.page][k], C_MID, C_BG);
         cv_rect(bx, y + 4, bw, 8, C_SURF);
         if (is_shape(k))                         /* the shape: its third of the bar */
             cv_rect(bx + bw * (int32_t)v / 3, y + 4, bw / 3, 8, C_ACC);
-        else if (lfo_moves(k))                   /* its LFO moves it over the whole bar */
+        else if (ui.page == PG_WAVES && wlfo_on(k))   /* its LFO moves it over the whole bar */
             cv_rect(bx, y + 4, bw, 8, C_FADE);
         else if (v)
             cv_rect(bx, y + 4, 1 + (bw - 1) * (int32_t)v / (int32_t)max, 8, C_ACC);
@@ -303,11 +276,9 @@ static void draw_status(void)
                    : ui.page == PG_LFO ? "KNOBS: FILTER LFO   LFO: BACK TO WAVES"
                    : ui.page == PG_SCL ? "KNOBS: SINE, TRI LFOS   SCL: BACK"
                    : ui.page == PG_ENV ? "KNOBS: SAW, SQUARE LFOS   ENV: BACK"
-                   : ui.page == PG_OVS ? "KNOBS: OVERTONE STEPS   EDIT: BACK"
-                   : ui.page == PG_OVL ? "KNOBS: OVERTONE LEVELS   GLO: BACK"
-                   : ui.page == PG_ARP ? "KNOBS: OVERTONE 1, 2 LFOS   ARP: BACK"
-                   : ui.page == PG_SEQ ? "KNOBS: OVERTONE 3, 4 LFOS   SEQ: BACK"
-                                       : "FX: REVERB   LFO: FILTER   SCL ENV: WAVES",
+                   : ui.page == PG_SEQ ? (pl.on ? "PLAYER ON   PLAY: STOP   SEQ: BACK" : "PLAY: START THE PLAYER   SEQ: BACK")
+                   : pl.on             ? "PLAYER ON   PLAY: STOP   SEQ: ITS SETTINGS"
+                                       : "FX: REVERB   LFO: FILTER   SEQ: PLAYER",
                    C_MID, C_SURF);
     cv_blit(0, STATUS_Y);
 }
@@ -337,12 +308,13 @@ static uint32_t sig_area(uint32_t a)
         for (w = 0; w < 4u; w++) {
             uint32_t max;
             h = fnv(h, knob_val(w, &max));
-            h = fnv(h, (uint32_t)lfo_moves(w));
+            h = fnv(h, (uint32_t)wlfo_on(w));
         }
         break;
     default:
         h = fnv(h, msg_on() ? (uint32_t)(uintptr_t)ui.msg : 0u);
         h = fnv(h, ui.page);
+        h = fnv(h, pl.on);
         break;
     }
     return h;
@@ -381,14 +353,22 @@ static void ui_knobs(void)
     for (k = 0; k < 4u; k++) {
         if ((s = panel_enc(EN_K1 + k)) == 0)
             continue;
-        if (is_pair()) {
-            uint8_t *x = k & 1u ? pair_shape(k) : pair_rate(k);
-            *x = (uint8_t)clampi(*x + s, 0, k & 1u ? NSHAPES - 1 : (int32_t)BEAT_MAX);
-        } else if (ui.page == PG_OVS)
-            set.ov_step[k] = (uint8_t)clampi(set.ov_step[k] + s, 0, OV_STEP_MAX);
-        else if (ui.page == PG_OVL)
-            set.ov_level[k] = (uint8_t)clampi(set.ov_level[k] + s * 2, 0, 100);
-        else if (ui.page == PG_LFO) {
+        if (ui.page == PG_SEQ) {
+            if (k == 0u)
+                set.pl_every = (uint8_t)clampi(set.pl_every + s, 0, (int32_t)PL_EVERY_N - 1);
+            else if (k == 1u)
+                set.pl_length = (uint8_t)clampi(set.pl_length + s, 0, (int32_t)PL_LENGTH_N - 1);
+            else if (k == 2u)
+                set.pl_max = (uint8_t)clampi(set.pl_max + s, 1, PL_KEYS);
+            else
+                set.pl_range = (uint8_t)clampi(set.pl_range + s, 1, PL_KEYS);
+        } else if (ui.page == PG_SCL || ui.page == PG_ENV) {
+            uint32_t w = wave_of(k);
+            if (k & 1u)
+                set.wlfo_shape[w] = (uint8_t)clampi(set.wlfo_shape[w] + s, 0, NSHAPES - 1);
+            else
+                set.wlfo_rate[w] = (uint8_t)clampi(set.wlfo_rate[w] + s, 0, BEAT_MAX);
+        } else if (ui.page == PG_LFO) {
             if (k == 0u)
                 set.lfo_rate = (uint8_t)clampi(set.lfo_rate + s, 0, BEAT_MAX);
             else if (k == 1u)
@@ -417,7 +397,11 @@ static void ui_keys(void)                        /* a key pressed: its step latc
     for (k = 0; k < 27u; k++)
         if ((pressed >> k) & 1u) {
             int32_t id = step_of_key(k);
-            if (snd_request(id)) {
+            if (pl.on && pl_take(id)) {          /* one of the player's notes: yours now, it keeps sounding */
+                ui.last_id = (int8_t)id;
+                ui.touched = 1;
+                msg("TAKEN FROM THE PLAYER");
+            } else if (snd_request(id)) {
                 ui.last_id = (int8_t)id;
                 ui.touched = 1;
             }
@@ -441,9 +425,23 @@ static void ui_buttons(void)
             ui.down_ms[b] = fm1_ms;
             ui.hold_done[b] = 0;
             switch (b) {
-            case B_HOME:
+            case B_HOME:                         /* everything off, the player too */
+                pl.on = 0;
+                pl.n = 0;
                 snd_request(CMD_ALL_OFF);
                 msg("ALL OFF");
+                break;
+            case B_PLAY:
+                if (pl.on) {
+                    pl_stop();
+                    msg("PLAYER OFF: ITS NOTES FADE OUT");
+                } else {
+                    pl_start();
+                    msg("PLAYER ON");
+                }
+                break;
+            case B_SEQ:
+                ui.page = ui.page == PG_SEQ ? PG_WAVES : PG_SEQ;
                 break;
             case B_FX:
                 ui.page = ui.page == PG_FX ? PG_WAVES : PG_FX;
@@ -456,18 +454,6 @@ static void ui_buttons(void)
                 break;
             case B_ENV:
                 ui.page = ui.page == PG_ENV ? PG_WAVES : PG_ENV;
-                break;
-            case B_EDIT:
-                ui.page = ui.page == PG_OVS ? PG_WAVES : PG_OVS;
-                break;
-            case B_GLO:
-                ui.page = ui.page == PG_OVL ? PG_WAVES : PG_OVL;
-                break;
-            case B_ARP:
-                ui.page = ui.page == PG_ARP ? PG_WAVES : PG_ARP;
-                break;
-            case B_SEQ:
-                ui.page = ui.page == PG_SEQ ? PG_WAVES : PG_SEQ;
                 break;
             case B_OCTDN:
             case B_OCTUP:
@@ -525,9 +511,7 @@ static void ui_leds(void)                        /* the keys whose step is latch
                  (b == B_FX && ui.page == PG_FX) || (b == B_LFO && (ui.page == PG_LFO || set.lfo_rate)) ||
                  (b == B_SCL && (ui.page == PG_SCL || wlfo_on(W_SINE) || wlfo_on(W_TRI))) ||
                  (b == B_ENV && (ui.page == PG_ENV || wlfo_on(W_SAW) || wlfo_on(W_SQUARE))) ||
-                 (b == B_EDIT && ui.page == PG_OVS) || (b == B_GLO && ui.page == PG_OVL) ||
-                 (b == B_ARP && (ui.page == PG_ARP || olfo_on(0) || olfo_on(1))) ||
-                 (b == B_SEQ && (ui.page == PG_SEQ || olfo_on(2) || olfo_on(3)));
+                 (b == B_SEQ && ui.page == PG_SEQ) || (b == B_PLAY && pl.on);
         fm1_led_key(panel.btn[b], on);
     }
 }
@@ -556,8 +540,8 @@ static void ui_frame(void)
     ui_keys();
     ui_knobs();
     ui_master();
+    pl_frame();
     snd_mix_update();
-    snd_ov_update();
     ui_leds();
     ui_draw();
 }

@@ -299,10 +299,8 @@ static void sound(void)
     set.mix[W_SAW] = 0;
     host_frame();
 
-    /* the beating: an overtone 0 steps up (a unison), b Hz off, at the fundamental's level: it swells at b Hz */
+    /* the beating: two twins b Hz apart sum to an amplitude that swells at b Hz */
     set.beat = rate_index(100);                  /* 1.00 Hz */
-    set.ov_step[0] = 0;
-    set.ov_level[0] = 100;
     host_frame();
     key(13);
     render(SEC * 2u);
@@ -318,87 +316,8 @@ static void sound(void)
     }
     key(13);
     set.beat = 0;
-    set.ov_step[0] = 13;
-    set.ov_level[0] = 0;
     host_frame();
     render(SEC / 2u);
-
-    /* the overtones: the fundamental silent (no wave), each overtone alone at its 13EDO step */
-    {
-        static const uint8_t ST[3] = {13, 21, 30};
-        uint32_t i;
-        set.mix[W_SINE] = 0;
-        for (i = 0; i < 3u; i++) {
-            double want = 261.63 * pow(2.0, ST[i] / 13.0), f;
-            set.ov_step[1] = ST[i];
-            set.ov_level[1] = 100;
-            host_frame();
-            key(13);
-            render(SEC / 2u);
-            f = freq_of(SEC / 4u, SEC / 4u);
-            check(i == 0 ? "overtone at +13 steps: the octave, 523.26 Hz" : i == 1 ? "overtone at +21 steps: 1938 c, 805.0 Hz"
-                                                                             : "overtone at +30 steps: 2769 c, 1295.1 Hz",
-                  fabs(f - want) < want * 0.0005);
-            if (fabs(f - want) >= want * 0.0005)
-                printf("  (%.3f, want %.3f)\n", f, want);
-            key(13);
-            render(SEC / 2u);
-        }
-        set.beat = rate_index(100);              /* BEAT: overtone 2 (even) 1 Hz down */
-        host_frame();
-        key(13);
-        render(SEC);
-        f = freq_of(SEC / 2u, SEC / 2u);
-        check("BEAT 1 Hz: overtone 2 one hertz below its step", fabs(f - (261.63 * pow(2.0, 30 / 13.0) - 1.0)) < 0.4);
-        key(13);
-        set.beat = 0;
-        render(SEC / 2u);
-        {   /* far above: key 26 at OCT +2 (2093 Hz), +52 steps = 33 kHz: muted */
-            int32_t pk;
-            double shape0;
-            set.ov_step[1] = OV_STEP_MAX;
-            set.mix[W_SINE] = 100;
-            set.ov_level[1] = 0;
-            host_frame();
-            press(B_OCTUP);
-            press(B_OCTUP);
-            key(26);
-            render(SEC / 2u);
-            pk = peak(SEC / 4u, SEC / 4u);
-            shape0 = hf(SEC / 4u, SEC / 4u) / pk;  /* the first difference per unit of level: the sound's brightness */
-            set.ov_level[1] = 100;
-            host_frame();
-            render(SEC / 2u);
-            check("an overtone above 18 kHz is muted: the sound's shape unchanged (no aliased tone)",
-                  fabs(hf(SEC / 4u, SEC / 4u) / peak(SEC / 4u, SEC / 4u) - shape0) < shape0 * 0.05);
-            key(26);
-            press(B_OCTDN);
-            press(B_OCTDN);
-            render(SEC / 2u);
-        }
-        {   /* all four at 100 %: the five scaled to 1.5 together, never more */
-            int32_t one, all;
-            set.ov_level[1] = 0;
-            set.ov_step[1] = 21;
-            host_frame();
-            key(13);
-            render(SEC / 2u);
-            one = peak(SEC / 4u, SEC / 4u);
-            for (i = 0; i < NOV; i++)
-                set.ov_level[i] = 100;
-            host_frame();
-            render(SEC / 2u);
-            all = peak(SEC / 4u, SEC / 4u);
-            check("all four overtones at 100 %: louder, scaled (at most 1.5 x the sum's share)",
-                  all > one && snd.fund_g < 32768 && snd.fund_g + snd.ov_g[0] + snd.ov_g[1] + snd.ov_g[2] + snd.ov_g[3] <= OV_SUM_MAX + 4);
-            key(13);
-            for (i = 0; i < NOV; i++)
-                set.ov_level[i] = 0;
-            memcpy(set.ov_step, OV_STEP_DEFAULT, sizeof set.ov_step);
-            host_frame();
-            render(SEC / 2u);
-        }
-    }
 
     {   /* BEAT 0.01 Hz: the three oscillators drift apart by 0.01 Hz (one swell every 100 s) */
         uint32_t i0 = RATE_INC[1];
@@ -733,65 +652,109 @@ static void wave_lfos(void)
     quiet();
 }
 
-/* --------------------------------------------------------- the overtones --- */
-static void overtone_pages(void)
+/* ------------------------------------------------------- the random player --- */
+static int latched_id(int32_t id)
 {
-    uint32_t i, lo = 65535, hi = 0;
+    uint32_t j;
+    for (j = 0; j < NV; j++)
+        if (snd.pub_state[j] == 2u && snd.pub_id[j] == id)
+            return 1;
+    return 0;
+}
+
+static void player(void)
+{
+    uint32_t i, most = 0, seen = 0, outside = 0, mine_ok = 1;
+    uint64_t ids = 0;
     quiet();
-    press(B_EDIT);
-    check("EDIT: the overtone steps page", ui.page == PG_OVS && host_led[panel.btn[B_EDIT]]);
-    check("... the defaults: +13, +21, +26, +30 steps", set.ov_step[0] == 13u && set.ov_step[1] == 21u &&
-                                                        set.ov_step[2] == 26u && set.ov_step[3] == 30u);
-    host_turn(EN_K1, -13);
-    host_turn(EN_K4, 99);
-    host_frame();
-    check("EDIT page: KNOB 1 to 0 (unison), KNOB 4 to 52 (four octaves)", set.ov_step[0] == 0u && set.ov_step[3] == OV_STEP_MAX);
-    {
-        char b[24];
-        fmt_ov_step(b, 21);
-        check("EDIT page: \"+21 st  1938 c\"", str_eq(b, "+21 st  1938 c"));
-    }
-    lint("layout lint: the steps page");
-    host_png("build/shots/ov_steps.png");
-    press(B_GLO);
-    check("GLO: the overtone levels page", ui.page == PG_OVL && host_led[panel.btn[B_GLO]] && !host_led[panel.btn[B_EDIT]]);
-    host_turn(EN_K2, 20);
-    host_frame();
-    check("GLO page: KNOB 2: overtone 2 at 40 %", set.ov_level[1] == 40u);
-    press(B_ARP);
-    check("ARP: overtones 1 and 2's LFOs", ui.page == PG_ARP);
-    host_turn(EN_K3, 26);                        /* overtone 2: 1.00 Hz */
-    host_turn(EN_K4, 1);                         /* TRIANGLE */
-    host_frame();
-    check("ARP page: KNOB 3, 4: overtone 2's LFO 1.00 Hz, TRIANGLE",
-          RATE_CHZ[set.ov_lfo_rate[1]] == 100u && set.ov_lfo_shape[1] == LFO_TRI && set.ov_lfo_rate[0] == 0u);
-    lint("layout lint: the ARP page");
-    host_png("build/shots/ov_lfo.png");
     press(B_SEQ);
-    host_turn(EN_K1, 3);
+    check("SEQ: the player page, its LED lit", ui.page == PG_SEQ && host_led[panel.btn[B_SEQ]]);
+    check("... the defaults: every 15 s, 30 s long, 4 notes, 13 keys",
+          PL_EVERY_S[set.pl_every] == 15u && PL_LENGTH_S[set.pl_length] == 30u && set.pl_max == 4u && set.pl_range == 13u);
+    host_turn(EN_K1, -99);
+    host_turn(EN_K2, -99);
+    host_turn(EN_K3, -1);
+    host_turn(EN_K4, -8);
     host_frame();
-    check("SEQ: overtones 3 and 4's LFOs (KNOB 1: overtone 3)", ui.page == PG_SEQ && set.ov_lfo_rate[2] == 3u);
-    host_turn(EN_K1, -3);
-    host_frame();
-    press(B_GLO);
-    check("GLO with overtone 2's LFO running: its row shows LFO; ARP's LED lit", lfo_moves(1) && !lfo_moves(0) &&
-                                                                               host_led[panel.btn[B_ARP]]);
-    lint("layout lint: the levels page with an LFO");
-    host_png("build/shots/ov_levels.png");
-    for (i = 0; i < 70u; i++) {
-        host_frame();
-        render(CTL);
-        lo = snd_ov_level[1] < lo ? snd_ov_level[1] : lo;
-        hi = snd_ov_level[1] > hi ? snd_ov_level[1] : hi;
+    check("SEQ page: KNOB 1..4: every 1 s, 2 s long, 3 notes, 5 keys",
+          PL_EVERY_S[set.pl_every] == 1u && PL_LENGTH_S[set.pl_length] == 2u && set.pl_max == 3u && set.pl_range == 5u);
+    {
+        char a[16], b[16], c[16];
+        fmt_secs(a, 45);
+        fmt_secs(b, 120);
+        fmt_secs(c, 450);
+        check("texts: \"45 s\", \"2 min\", \"7.5 min\"", str_eq(a, "45 s") && str_eq(b, "2 min") && str_eq(c, "7.5 min"));
     }
-    check("overtone 2's LFO 1 Hz: its level sweeps 0..100 %", lo < 3000u && hi > 62000u);
-    check("... the others at their GLO levels (0 %)", snd_ov_level[0] == 0u && snd_ov_level[2] == 0u);
-    set.ov_lfo_rate[1] = 0;
+    host_turn(EN_K2, 99);
+    host_turn(EN_K1, 99);
     host_frame();
-    check("its LFO OFF: back to GLO's 40 %", snd_ov_level[1] == 40u * 65535u / 100u);
-    press(B_GLO);
-    check("GLO again: the waves", ui.page == PG_WAVES);
-    set_defaults();
+    lint("layout lint: the player page at its widest");
+    host_turn(EN_K1, -99);
+    host_turn(EN_K2, -99);
+    host_frame();
+
+    key(13);                                     /* your drone, C4 (step 0, inside the player's range) */
+    render(CTL * 8u);
+    press(B_PLAY);
+    check("PLAY: the player runs, its LED lit", pl.on && host_led[panel.btn[B_PLAY]]);
+    lint("layout lint: the player page, running");
+    host_png("build/shots/player.png");
+    for (i = 0; i < 20u * 63u; i++) {            /* 20 s of 16 ms frames, the audio between them */
+        uint32_t k;
+        host_frame();
+        host_render(buf, 704u);
+        most = pl.n > most ? pl.n : most;
+        for (k = 0; k < pl.n; k++) {
+            ids |= 1ull << (pl.id[k] + 40);
+            outside += pl.id[k] < -2 || pl.id[k] > 2;
+        }
+        mine_ok &= latched_id(0);
+        seen += pl.n > 0u;
+    }
+    check("the player: notes come and go (more than 3 steps used in 20 s)", __builtin_popcountll(ids) > 3);
+    check("the player: MAX 3 notes at once at most", most <= 3u && most >= 2u);
+    check("the player: only the 5 keys around the middle (steps -2..+2)", outside == 0u);
+    check("the player: your drone untouched, never picked", mine_ok && !(ids & (1ull << 40)));
+    check("the player: sounding most of the time", seen > 20u * 63u * 3u / 4u);
+    {   /* a tap on one of its notes takes it over */
+        int32_t id;
+        while (!pl.n) {
+            host_frame();
+            host_render(buf, 704u);
+        }
+        id = pl.id[0];
+        key((uint32_t)(id + KEY_MID));
+        for (i = 0; i < 6u * 63u; i++) {         /* 6 s: longer than its 3 s at most */
+            host_frame();
+            host_render(buf, 704u);
+        }
+        check("a key on one of its notes: yours now, still sounding after its time", latched_id(id) && !pl_take(id));
+        press(B_PLAY);
+        render(SEC / 2u);
+        check("PLAY again: the player stops, its notes fade; yours (two) stay", !pl.on && held() == 2u &&
+                                                                               latched_id(0) && latched_id(id) &&
+                                                                               !host_led[panel.btn[B_PLAY]]);
+        key((uint32_t)(id + KEY_MID));
+    }
+    {   /* every voice latched: the player waits, it never steals */
+        uint32_t k, steals = snd.pub_steals;
+        for (k = 0; k < 27u; k++)
+            if (k != 13u) {
+                key(k);
+                render(CTL * 4u);
+            }
+        press(B_PLAY);
+        for (i = 0; i < 4u * 63u; i++) {
+            host_frame();
+            host_render(buf, 704u);
+        }
+        check("27 drones latched: the player adds none, steals none", pl.n == 0u && snd.pub_steals == steals &&
+                                                                      held() == 27u);
+        press(B_HOME);
+        render(SEC / 2u);
+        check("HOME: everything off, the player too", !pl.on && held() == 0u);
+    }
+    press(B_SEQ);
     quiet();
 }
 
@@ -812,10 +775,8 @@ static void record(void)
     set.lfo_shape = LFO_TRI;
     set.wlfo_rate[W_SAW] = 9;
     set.wlfo_shape[W_SQUARE] = LFO_RANDOM;
-    set.ov_step[2] = 40;
-    set.ov_level[3] = 66;
-    set.ov_lfo_rate[0] = 11;
-    set.ov_lfo_shape[3] = LFO_TRI;
+    set.pl_every = 3;
+    set.pl_max = 9;
     host_frame();
     press(B_SAVE);
     check("SAVE: saved", ui.saved == 1);
@@ -825,8 +786,7 @@ static void record(void)
                                           set.filter == 61u && set.oct == -1 && set.rv_decay == 88u &&
                                           set.lfo_rate == 7u && set.lfo_lo == 12u && set.lfo_hi == 77u && set.lfo_shape == LFO_TRI &&
                                           set.wlfo_rate[W_SAW] == 9u && set.wlfo_shape[W_SQUARE] == LFO_RANDOM &&
-                                          set.ov_step[2] == 40u && set.ov_level[3] == 66u && set.ov_lfo_rate[0] == 11u &&
-                                          set.ov_lfo_shape[3] == LFO_TRI);
+                                          set.pl_every == 3u && set.pl_max == 9u);
     host_press(B_SAVE, 1);
     frames(40);
     host_press(B_SAVE, 0);
@@ -854,8 +814,20 @@ static void record(void)
         check("a v0.2 record (no reverb): its values, the reverb's defaults",
               set.mix[W_SAW] == 55u && set.oct == 1 && set.rv_level == 30u && set.rv_decay == 70u && set.rv_pre == 20u &&
               set.beat == rate_index(50) && set.lfo_rate == 0u && set.lfo_hi == 80u &&
-              set.wlfo_rate[W_SINE] == 0u && set.wlfo_shape[W_SAW] == LFO_SINE &&
-              set.ov_step[1] == 21u && set.ov_level[0] == 0u && set.ov_lfo_rate[3] == 0u);
+              set.wlfo_rate[W_SINE] == 0u && set.wlfo_shape[W_SAW] == LFO_SINE && set.pl_max == 4u);
+        {   /* a v0.6/v0.7 record (version 5): its values, the overtones' bytes ignored, the player's defaults */
+            settings_t v5;
+            set_defaults();
+            v5 = set;
+            v5.ver = 5;
+            v5.mix[W_TRI] = 33;
+            v5.wlfo_rate[W_SQUARE] = 12;
+            memset(v5.reserved5, 0x7F, sizeof v5.reserved5);
+            store_save(SET_SLOT, APP_ID, &v5, (uint32_t)((char *)&v5.pl_every - (char *)&v5));
+            data_load();
+            check("a v0.6/v0.7 record: its values, the player's defaults", set.mix[W_TRI] == 33u &&
+                  set.wlfo_rate[W_SQUARE] == 12u && set.pl_every == 6u && set.pl_range == 13u);
+        }
         check("... its BEAT converted to the new steps (0.50 Hz)", RATE_CHZ[set.beat] == 50u);
     }
 }
@@ -869,7 +841,7 @@ int main(void)
     reverb();
     lfo_page();
     wave_lfos();
-    overtone_pages();
+    player();
     record();
     printf(failed ? "app test FAILED (%d)\n" : "app test passed\n", failed);
     return failed != 0;

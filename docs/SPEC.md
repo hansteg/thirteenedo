@@ -20,16 +20,14 @@ square) for all voices, a shared low-pass, a plate reverb, long fades.
 | PRESETS | Low-pass cutoff: 40 Hz × 500^(i / 100), i = 0..99; i = 100: OPEN (bypassed). Used while the LFO is OFF |
 | LFO | Toggles the LFO page (LFO LED lit; also while the LFO runs): KNOB 1 RATE (OFF and BEAT's rates), KNOB 2 LOW and KNOB 3 HIGH (the sweep's ends on PRESETS' scale, 1 a detent; LOW above HIGH: downwards), KNOB 4 SHAPE (SINE, TRIANGLE, RANDOM). LFO again: the wave mix |
 | OCT− / OCT+ | −2..+2 13EDO octaves for new drones; their LEDs show a shift |
-| HOME | All drones off (fade out); its LED is lit while any drone is latched |
+| HOME | All drones off (fade out), and the player stopped; its LED is lit while any drone is latched |
 | SAVE | Tap: save the settings. Hold 0.5 s: the defaults (not saved) |
 | MASTER | Output level |
 | SCL | Toggles the SINE and TRI LFO page: KNOB 1 SINE RATE, KNOB 2 SINE SHAPE, KNOB 3 TRI RATE, KNOB 4 TRI SHAPE (rates: OFF and BEAT's; shapes: SINE, TRIANGLE, RANDOM). LED lit on the page and while either runs |
 | ENV | The same for SAW and SQUARE |
-| EDIT | Toggles the overtone steps page: KNOB 1..4 overtone 1..4's interval, 0..52 13EDO steps above the note (1 a detent) |
-| GLO | Toggles the overtone levels page: KNOB 1..4 their levels, 0..100 % (2 % a detent); a level its LFO moves shows LFO |
-| ARP | Toggles overtones 1 and 2's LFO page (as SCL); LED lit on the page and while either runs |
-| SEQ | The same for overtones 3 and 4 |
-| PLAY, REC | Unused |
+| PLAY | Starts / stops the random player; LED lit while it runs |
+| SEQ | Toggles the player's page: KNOB 1 EVERY (1, 2, 3, 5, 8, 10, 15, 20, 30, 45 s, 1, 1.5, 2, 3, 4, 5 min), KNOB 2 LENGTH (2, 3, 5, 8, 10, 15, 20, 30, 45 s, 1, 1.5, 2, 3, 4, 5, 7.5, 10 min), KNOB 3 MAX (1..27 notes), KNOB 4 RANGE (1..27 keys) |
+| EDIT, GLO, ARP, REC | Unused |
 | OCT− + OCT+ held 5 s | Reserved by the platform (boot mode, recovery) |
 
 ## The screen
@@ -46,10 +44,8 @@ square) for all voices, a shared low-pass, a plate reverb, long fades.
 
 ## The sound
 
-- 27 voices. A voice = the fundamental, an interpolating 1024-sample wavetable oscillator reading the wave mix, plus
-  four overtones, interpolated sines OV_STEP 13EDO steps above (0..52), odd ones b Hz up and even ones b Hz down
-  (b = BEAT). The fundamental and the overtones' levels together at most 1.5 x the fundamental alone: above, all
-  scaled down. An overtone at 0 % costs nothing; one above 18 kHz is muted (no aliasing).
+- 27 voices. A voice = three interpolating 1024-sample wavetable oscillators at f − b, f and f + b (b = BEAT), in phase
+  at the start, averaged: the drone swells b times a second, with a smaller ripple at 2b; at b = 0, one tone.
 - The table: the four waves (band-limited by additive synthesis, 7 mip levels for fundamentals up to 64 × 2^m Hz, no
   harmonic above 19 kHz) mixed in the main loop into one table per mip, double-buffered. A voice picks its mip from
   its upper twin's frequency.
@@ -64,8 +60,6 @@ square) for all voices, a shared low-pass, a plate reverb, long fades.
 - The filter: a zero-delay-feedback state-variable low-pass, 12 dB/octave, Q 0.707, one per channel.
 - The LFOs (lfo.c, one oscillator for all five): SINE starts in the middle going up, TRIANGLE at its low end, RANDOM
   draws a new point each cycle and moves to it in a straight line.
-- The overtones' LFOs run in the main loop too, each frame setting the overtones' gains (the audio takes them once a
-  block).
 - The waves' LFOs run in the main loop: each frame (~16 ms) the four levels (a knob's, or its LFO's 0..100 %) are summed
   into a new table and handed over (a running LFO rebuilds it every frame). Fast rates may step audibly (a level moves
   at most ~13 % a frame at 4 Hz).
@@ -78,6 +72,17 @@ square) for all voices, a shared low-pass, a plate reverb, long fades.
 - Level: 0.2 of full scale a voice at full level, then the MASTER pot, then a soft limiter (straight to half scale,
   a tanh knee above, never full scale).
 
+## The random player
+
+In the main loop (player.c). PLAY starts it, with its first note at once. Then every EVERY × a random 0.5..1.5 it may
+add a note: only while it has fewer than MAX, and fewer than 27 drones are latched (it never steals a voice); the note
+is a random step among the RANGE keys around the middle key (key 13 - (RANGE - 1) / 2 onwards, at the current OCT)
+that is not sounding at all (latched or fading out). Each of its notes is released after LENGTH × a random 0.5..1.5.
+It keeps a list of its own notes and never touches any other: a key tapped on one of its notes takes the note over
+(it stays latched, the player forgets it); a note of its stolen, shed or cleared by HOME leaves its list. PLAY again
+stops it and releases its notes (they fade out with FADE); HOME stops it too. Its notes look like yours on the screen
+and the keys. Its settings are stored; whether it runs is not.
+
 ## What is stored
 
 One record (store slot 34, this app's own ID): the mix, the fade, the beat, the filter, the octave; from v0.3 (record
@@ -86,8 +91,9 @@ filter OPEN, octave 0, reverb 30 %, decay 70, tone 60, pre-delay 20 ms); every v
 its values and gets the reverb's defaults. From v0.4 (record version 3) the LFO's four values appended (defaults: OFF,
 low 30, high 80, sine); BEAT is an index into the rate table, a record of version 1 or 2 has it converted from 0.05 Hz
 steps to the nearest rate. From v0.5 (record version 4) the waves' LFOs, four rates and four shapes (defaults: OFF,
-sine). From v0.6 (record version 5) the overtones: four steps, four levels, four LFO rates and four shapes (defaults:
-+13, +21, +26, +30 steps, 0 %, OFF, sine). Latched drones are
+sine). Record version 5 (v0.6..v0.7) held the overtones (since removed: their 16 bytes stay reserved and are
+ignored). From v0.8 (record version 6) the player's four settings (defaults: every 15 s, 30 s long, 4 notes, 13
+keys). Latched drones are
 not stored.
 
 ## MIDI
@@ -107,6 +113,6 @@ None in v0.1: MIDI in is read and dropped, nothing is sent.
 3. v0.3: three oscillators per voice, the plate reverb on the FX page.
 4. v0.4: BEAT from 0.01 Hz, the filter LFO on the LFO page.
 5. v0.5: an LFO on each wave's level (SCL, ENV pages).
-6. v0.6: four 13EDO overtones per drone (EDIT, GLO), their LFOs (ARP, SEQ); the fundamental a single oscillator,
-   BEAT on the overtones.
-7. Hardware check: levels, the CPU load with every key latched and the filter on, the feel of the encoders.
+6. v0.6..v0.7: four 13EDO overtones per drone (removed in v0.8: a key does the same).
+7. v0.8: back to three oscillators per drone; the random player (PLAY, SEQ page).
+8. Hardware check: levels, the CPU load with every key latched and the filter on, the feel of the encoders.
