@@ -35,7 +35,7 @@ typedef struct {
     uint8_t pl_length;           /* an index into PL_LENGTH_S: on average sounding for .. */
     uint8_t pl_max;              /* 1..27: its notes at most at once */
     uint8_t pl_range;            /* 1..27: the keys it picks from, around the middle key (at the current OCT) */
-    /* SET_VER 7 (v0.10): the pulse (SEL page) */
+    /* SET_VER 7 (v1.0): the pulse (SEL page) */
     uint8_t pu_speed;            /* an index into PU_PERIOD_MS, 0 = OFF */
     uint8_t pu_len;              /* 10..100: % of the period the note sounds (from the start of its fade in) */
     uint8_t pu_fade;             /* an index into PU_FADE_MS: its own fade in and out */
