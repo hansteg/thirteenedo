@@ -27,7 +27,7 @@ typedef struct {
     uint8_t lfo_shape;           /* LFO_SINE, LFO_TRI, LFO_RANDOM */
     /* SET_VER 4 (v0.5): the waves' LFOs (SCL page: sine, triangle; ENV page: sawtooth, square) */
     uint8_t wlfo_rate[NWAVES];   /* an index into RATE_CHZ, 0 = OFF (the wave at its knob's level) */
-    uint8_t wlfo_shape[NWAVES];  /* LFO_SINE, LFO_TRI, LFO_RANDOM */
+    uint8_t wlfo_shape[NWAVES];  /* v0.5..v0.8: their shapes; since v0.9 all sines: ignored (the layout is append-only) */
     uint8_t reserved5[16];       /* SET_VER 5 (v0.6..v0.7): the overtones, since removed (kept: the layout is
                                   * append-only); ignored */
     /* SET_VER 6 (v0.8): the random player (SEQ page; PLAY starts and stops it) */

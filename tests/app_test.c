@@ -582,36 +582,28 @@ static void wave_lfos(void)
 {
     uint32_t i, lo = 65535, hi = 0;
     quiet();
-    press(B_SCL);
-    check("SCL: the sine and triangle LFO page, its LED lit", ui.page == PG_SCL && host_led[panel.btn[B_SCL]]);
-    host_turn(EN_K1, 26);                        /* sine: 1.00 Hz */
-    host_turn(EN_K2, 1);                         /* TRIANGLE */
-    host_turn(EN_K3, 5);                         /* triangle: 0.05 Hz */
-    host_turn(EN_K4, 2);                         /* RANDOM */
-    host_frame();
-    check("SCL page: KNOB 1..4: sine 1.00 Hz TRIANGLE, triangle 0.05 Hz RANDOM",
-          RATE_CHZ[set.wlfo_rate[W_SINE]] == 100u && set.wlfo_shape[W_SINE] == LFO_TRI &&
-          RATE_CHZ[set.wlfo_rate[W_TRI]] == 5u && set.wlfo_shape[W_TRI] == LFO_RANDOM);
-    check("SCL page: the knobs' own levels untouched", set.mix[W_SINE] == 100u && set.mix[W_TRI] == 0u);
-    lint("layout lint: the SCL page");
-    host_png("build/shots/scl.png");
     press(B_ENV);
-    check("ENV: the sawtooth and square LFO page", ui.page == PG_ENV);
-    host_turn(EN_K3, 35);
+    check("ENV: the waves' LFO page, its LED lit", ui.page == PG_ENV && host_led[panel.btn[B_ENV]]);
+    host_turn(EN_K1, 26);                        /* sine: 1.00 Hz */
+    host_turn(EN_K2, 5);                         /* triangle: 0.05 Hz */
+    host_turn(EN_K4, 99);                        /* square: 4.00 Hz at most */
     host_frame();
-    check("ENV page: KNOB 3 is the square's rate (4.00 Hz at most)", set.wlfo_rate[W_SQUARE] == BEAT_MAX &&
-                                                                       set.wlfo_rate[W_SAW] == 0u);
+    check("ENV page: KNOB 1, 2, 4: sine 1.00 Hz, triangle 0.05 Hz, square 4.00 Hz; saw OFF",
+          RATE_CHZ[set.wlfo_rate[W_SINE]] == 100u && RATE_CHZ[set.wlfo_rate[W_TRI]] == 5u &&
+          set.wlfo_rate[W_SQUARE] == BEAT_MAX && set.wlfo_rate[W_SAW] == 0u);
+    check("ENV page: the knobs' own levels untouched", set.mix[W_SINE] == 100u && set.mix[W_TRI] == 0u);
     lint("layout lint: the ENV page");
-    host_turn(EN_K3, -99);
+    host_png("build/shots/env.png");
+    host_turn(EN_K4, -99);
     host_frame();                                /* (a frame takes the buttons before the knobs) */
     press(B_ENV);
-    check("ENV again: the waves; SCL's LED stays lit (its LFOs run)", ui.page == PG_WAVES &&
-                                                                     host_led[panel.btn[B_SCL]] &&
-                                                                     !host_led[panel.btn[B_ENV]]);
+    check("ENV again: the waves; ENV's LED stays lit (its LFOs run)", ui.page == PG_WAVES && host_led[panel.btn[B_ENV]]);
+    check("SCL: nothing (free again)", (press(B_SCL), ui.page == PG_WAVES));
     lint("layout lint: the waves page with two LFOs");
     host_png("build/shots/waves_lfo.png");
 
-    /* the sine's level, 1 Hz triangle: the whole range in a second */
+    set.wlfo_shape[W_SINE] = LFO_TRI;            /* an old record's shape: ignored, the LFOs are sines */
+    /* the sine's level, 1 Hz sine: the whole range in a second */
     set.wlfo_rate[W_TRI] = 0;
     for (i = 0; i < 70u; i++) {                  /* 70 frames of 16 ms, the audio taking each hand-over */
         host_frame();

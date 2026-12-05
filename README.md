@@ -30,7 +30,7 @@ keys do not mean anything here: in 13EDO there are 13 notes to the octave, not 1
 | **OCT− / OCT+** | New drones an octave lower / higher (±2); latched drones keep their pitch |
 | **FX** | The reverb page: KNOB 1–4 become REVERB level, DECAY, TONE (dark … bright), PRE-delay (0–250 ms); FX again: back to the wave mix |
 | **LFO** | The filter LFO page: KNOB 1–4 become RATE (OFF, 0.01–4 Hz, the steps of BEAT), LOW and HIGH (the sweep's ends; HIGH below LOW sweeps downwards), SHAPE (sine, triangle, random); LFO again: back to the wave mix. The LFO LED stays lit while the LFO runs |
-| **SCL** / **ENV** | The waves' LFOs: SCL for SINE and TRI, ENV for SAW and SQUARE; KNOB 1 and 3 their RATE (OFF, 0.01–4 Hz), KNOB 2 and 4 their SHAPE (sine, triangle, random). A running LFO sweeps its wave over the whole 0–100 % (the mix page shows LFO); OFF gives the knob's level back. Again: back to the wave mix. The LED stays lit while one of its LFOs runs |
+| **ENV** | The waves' LFOs (sines): KNOB 1–4 the RATE of SINE, TRI, SAW, SQUARE (OFF, 0.01–4 Hz). A running LFO sweeps its wave over the whole 0–100 % (the mix page shows LFO); OFF gives the knob's level back. ENV again: back to the wave mix. The LED stays lit while one of the LFOs runs |
 | **PLAY** | Starts / stops the random player (its LED lit while it runs). Stopping fades out its notes; yours stay |
 | **SEQ** | The player's page: KNOB 1 EVERY (on average a new note every 1 s … 5 min), KNOB 2 LENGTH (each sounding on average 2 s … 10 min), KNOB 3 MAX (its notes at once, 1–27), KNOB 4 RANGE (the keys it picks from around the middle, 1–27, at the current OCT). Each wait and length varies 0.5–1.5 × |
 | **HOME** | All drones off (they fade out), the player too |

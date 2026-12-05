@@ -102,7 +102,7 @@ static void snd_levels(uint16_t *lv)
     samples = (dt > 1000u ? 1000u : dt) * (FS / 1000u) + (dt > 1000u ? 1000u : dt) / 10u;   /* 44.1 a ms */
     for (w = 0; w < NWAVES; w++)
         lv[w] = set.wlfo_rate[w] && set.wlfo_rate[w] <= BEAT_MAX
-                    ? (uint16_t)lfo_step(&snd_wlfo[w], set.wlfo_rate[w], set.wlfo_shape[w], samples)
+                    ? (uint16_t)lfo_step(&snd_wlfo[w], set.wlfo_rate[w], LFO_SINE, samples)
                     : (uint16_t)((uint32_t)(set.mix[w] > MIX_MAX ? MIX_MAX : set.mix[w]) * 65535u / MIX_MAX);
 }
 

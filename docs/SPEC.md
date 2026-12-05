@@ -23,7 +23,7 @@ square) for all voices, a shared low-pass, a plate reverb, long fades.
 | HOME | All drones off (fade out), and the player stopped; its LED is lit while any drone is latched |
 | SAVE | Tap: save the settings. Hold 0.5 s: the defaults (not saved) |
 | MASTER | Output level |
-| SCL | Toggles the SINE and TRI LFO page: KNOB 1 SINE RATE, KNOB 2 SINE SHAPE, KNOB 3 TRI RATE, KNOB 4 TRI SHAPE (rates: OFF and BEAT's; shapes: SINE, TRIANGLE, RANDOM). LED lit on the page and while either runs |
+| ENV | Toggles the waves' LFO page: KNOB 1..4 the LFO rate of SINE, TRI, SAW, SQUARE (OFF and BEAT's rates; the LFOs are sines). LED lit on the page and while any runs |
 | ENV | The same for SAW and SQUARE |
 | PLAY | Starts / stops the random player; LED lit while it runs |
 | SEQ | Toggles the player's page: KNOB 1 EVERY (1, 2, 3, 5, 8, 10, 15, 20, 30, 45 s, 1, 1.5, 2, 3, 4, 5 min), KNOB 2 LENGTH (2, 3, 5, 8, 10, 15, 20, 30, 45 s, 1, 1.5, 2, 3, 4, 5, 7.5, 10 min), KNOB 3 MAX (1..27 notes), KNOB 4 RANGE (1..27 keys) |
@@ -38,7 +38,7 @@ square) for all voices, a shared low-pass, a plate reverb, long fades.
   any octave); dark amber: one still fading out; hollow: none. In the middle: the last step played and its frequency.
 - **Values** (right): FADE, BEAT, FILTER, with the encoder that sets each (FILTER: LFO while the LFO runs).
 - **Mix** (lower): four bars, SINE, TRI, SAW, SQUARE, with their percentages; on the FX page REVERB, DECAY, TONE,
-  PRE; on the LFO page RATE, LOW, HIGH, SHAPE; on the SCL and ENV pages the waves' rates and shapes (an amber rule above
+  PRE; on the LFO page RATE, LOW, HIGH, SHAPE; on the ENV page the waves' LFO rates (an amber rule above
   them). On the mix page a wave whose LFO runs shows LFO and a full dark-amber bar.
 - **Status strip** (bottom): a short hint, or a message (SAVED, ALL OFF, the ninth drone taking the oldest).
 
@@ -115,4 +115,5 @@ None in v0.1: MIDI in is read and dropped, nothing is sent.
 5. v0.5: an LFO on each wave's level (SCL, ENV pages).
 6. v0.6..v0.7: four 13EDO overtones per drone (removed in v0.8: a key does the same).
 7. v0.8: back to three oscillators per drone; the random player (PLAY, SEQ page).
-8. Hardware check: levels, the CPU load with every key latched and the filter on, the feel of the encoders.
+8. v0.9: the waves' LFOs all sines, their four rates on the ENV page (SCL unused again).
+9. Hardware check: levels, the CPU load with every key latched and the filter on, the feel of the encoders.
