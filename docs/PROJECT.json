@@ -1,7 +1,7 @@
 {
   "name": "THIRTEEN",
   "title": "Thirteen",
-  "description": "A latching drone machine in 13EDO around C4 = 261.63 Hz: 27 three-oscillator voices (one for every key), a four-wave mix with an LFO on each wave, slow beating, a low-pass with an LFO, a plate reverb, a random player.",
+  "description": "A latching drone machine in 13EDO around C4 = 261.63 Hz: 27 three-oscillator voices (one for every key), a four-wave mix with an LFO on each wave, slow beating, a low-pass with an LFO, a plate reverb, a random player, a slow pulse.",
   "kind": "synthesizer",
   "version": "0.1",
   "authors": "Hans Tammen",

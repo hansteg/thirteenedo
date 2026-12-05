@@ -45,7 +45,9 @@ typedef struct {
 } voice_t;
 
 static struct {
-    voice_t v[NV];
+    voice_t v[NV + 1u];          /* the 27 drones, and the pulse (v[NV]: its own, never latched, stolen or shed) */
+    uint32_t pu_t;               /* the pulse: blocks since its period began */
+    volatile uint8_t pub_pulse;  /* ISR -> main loop: the pulse's gate is open (its key's LED) */
     uint32_t seq;
     int32_t f_ic1[2], f_ic2[2];  /* the filter's states, left and right */
     lfo_t flfo;                  /* the filter LFO (lfo.c) */
@@ -240,6 +242,9 @@ static __attribute__((noinline)) void snd_silence(void)
         snd.v[j].pending = 0;
         snd.pub_state[j] = snd.pub_lvl[j] = 0;
     }
+    snd.v[NV].env = snd.v[NV].gprev = 0;         /* the pulse: silent, its period from the start */
+    snd.pu_t = 0;
+    snd.pub_pulse = 0;
     snd.f_ic1[0] = snd.f_ic1[1] = snd.f_ic2[0] = snd.f_ic2[1] = 0;
     rv_clear();
     snd.rq_tail = snd.rq_head;                   /* requests made before the stop are void */
@@ -270,6 +275,33 @@ static void snd_requests(void)                   /* at a block's start: what the
         } else
             snd_toggle(c);
     }
+}
+
+/* the pulse, once a block: a gate open for pu_len % of each period, its own fade (not FADE), its note set at each
+ * period's start (a turned NOTE knob waits for the next pulse); OFF: its last pulse fades out */
+static void snd_pulse(voice_t *v)
+{
+    uint32_t per = PU_PERIOD_MS[set.pu_speed < PU_SPEED_N ? set.pu_speed : 0u];
+    int32_t e = v->env, stepf = (int32_t)(ENV_PER_MS / PU_FADE_MS[set.pu_fade < PU_FADE_N ? set.pu_fade : 0u]);
+    int open = 0;
+    if (per) {
+        uint32_t blocks = per * 1378u / 1000u;   /* 1378.125 blocks a second */
+        if (snd.pu_t >= blocks)
+            snd.pu_t = 0;
+        if (snd.pu_t == 0u) {                    /* a new pulse: its note now */
+            int32_t id = set.pu_note;
+            id = id > PU_NOTE_MAX ? PU_NOTE_MAX : id < -PU_NOTE_MAX ? -PU_NOTE_MAX : id;
+            v->inc = STEP_INC[id - STEP_LO];
+            if (!e)
+                memset(v->ph, 0, sizeof v->ph);
+        }
+        open = snd.pu_t < blocks * (set.pu_len <= 100u ? set.pu_len : 100u) / 100u;
+        snd.pu_t++;
+    } else
+        snd.pu_t = 0;                            /* SPEED from OFF: the first pulse at once */
+    e += open ? stepf : -stepf;
+    v->env = e > ENV_ONE ? ENV_ONE : e < 0 ? 0 : e;
+    snd.pub_pulse = (uint8_t)open;
 }
 
 static void snd_control(voice_t *v, uint32_t j, int32_t step)   /* once per block: the envelope */
@@ -355,12 +387,15 @@ static void app_audio(int32_t *out, uint32_t n)
     if (step < 1)
         step = 1;
     dh = RATE_INC[set.beat <= BEAT_MAX ? set.beat : 0u];
-    for (j = 0; j < NV; j++) {
+    for (j = 0; j <= NV; j++) {                  /* the 27 drones, then the pulse */
         voice_t *v = &snd.v[j];
         uint32_t inc0, inc1, inc2, m, ph0, ph1, ph2;
         int32_t e15, g, gt, dg, gl, gr;
         const int16_t *t;
-        snd_control(v, j, step);
+        if (j < NV)
+            snd_control(v, j, step);
+        else
+            snd_pulse(v);
         e15 = v->env >> 9;                       /* Q15 */
         g = (int32_t)(((e15 * e15) >> 15) * VOICE_Q15 >> 15);
         if (!g && !v->gprev)
@@ -374,8 +409,8 @@ static void app_audio(int32_t *out, uint32_t n)
         gt = g;
         dg = (gt - v->gprev) / (int32_t)CTL;     /* (CTL: a power of two, a shift) */
         g = v->gprev;
-        gl = PAN_L[j];
-        gr = PAN_R[j];
+        gl = j < NV ? PAN_L[j] : 23170;          /* the pulse in the middle */
+        gr = j < NV ? PAN_R[j] : 23170;
         ph0 = v->ph[0];
         ph1 = v->ph[1];
         ph2 = v->ph[2];

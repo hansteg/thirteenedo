@@ -35,10 +35,15 @@ typedef struct {
     uint8_t pl_length;           /* an index into PL_LENGTH_S: on average sounding for .. */
     uint8_t pl_max;              /* 1..27: its notes at most at once */
     uint8_t pl_range;            /* 1..27: the keys it picks from, around the middle key (at the current OCT) */
+    /* SET_VER 7 (v0.10): the pulse (SEL page) */
+    uint8_t pu_speed;            /* an index into PU_PERIOD_MS, 0 = OFF */
+    uint8_t pu_len;              /* 10..100: % of the period the note sounds (from the start of its fade in) */
+    uint8_t pu_fade;             /* an index into PU_FADE_MS: its own fade in and out */
+    int8_t pu_note;              /* its 13EDO step, -PU_NOTE_MAX..+PU_NOTE_MAX around C4 */
 } settings_t;
 
-#define SET_VER 6u               /* 1: v0.1..v0.2 (no reverb), 2: v0.3 (no LFO, BEAT in 0.05 Hz steps), 3: v0.4,
-                                  * 4: v0.5, 5: v0.6..v0.7 (overtones, now reserved) */
+#define SET_VER 7u               /* 1: v0.1..v0.2 (no reverb), 2: v0.3 (no LFO, BEAT in 0.05 Hz steps), 3: v0.4,
+                                  * 4: v0.5, 5: v0.6..v0.7 (overtones, now reserved), 6: v0.8..v0.9 (no pulse) */
 #define SET_SLOT 34u             /* clear of Solinaesque (0..32) and Looching 2026 (35) on a shared unit */
 #define MIX_MAX 100
 #define BEAT_MAX (RATE_N - 1u)
@@ -60,6 +65,15 @@ static const uint16_t PL_LENGTH_S[] = {2, 3, 5, 8, 10, 15, 20, 30, 45, 60, 90, 1
 #define PL_EVERY_N (sizeof PL_EVERY_S / sizeof PL_EVERY_S[0])
 #define PL_LENGTH_N (sizeof PL_LENGTH_S / sizeof PL_LENGTH_S[0])
 #define PL_KEYS 27
+
+/* the pulse's steps: its period (index 0 = OFF), its fade */
+static const uint16_t PU_PERIOD_MS[] = {0, 500, 750, 1000, 1500, 2000, 3000, 4000, 5000, 6000, 8000, 10000, 12000,
+                                        15000, 20000, 30000, 45000, 60000};
+static const uint16_t PU_FADE_MS[] = {50, 100, 200, 300, 500, 750, 1000, 1500, 2000};
+#define PU_SPEED_N (sizeof PU_PERIOD_MS / sizeof PU_PERIOD_MS[0])
+#define PU_FADE_N (sizeof PU_FADE_MS / sizeof PU_FADE_MS[0])
+#define PU_NOTE_MAX 26           /* two 13EDO octaves either side of C4 */
+#define PU_LEN_MIN 10
 #define KEY_MID 13               /* the middle key (k = 13) is C4 at OCT 0: the 27 keys run C3 .. C4 .. C5 */
 
 static void fmt_secs(char *b, uint32_t s)         /* "45 s", "2 min", "2.5 min" */
@@ -112,6 +126,10 @@ static void set_defaults(void)                   /* a pure sine drone, 4 s fades
     set.pl_length = 7;                           /* 30 s */
     set.pl_max = 4;
     set.pl_range = 13;                           /* an octave around the middle */
+    set.pu_speed = 0;                            /* OFF */
+    set.pu_len = 50;
+    set.pu_fade = 4;                             /* 0.5 s */
+    set.pu_note = 0;                             /* C4 */
 }
 
 static void set_clamp(void)                      /* never trust what was stored (another version, a damaged copy) */
@@ -162,6 +180,14 @@ static void set_clamp(void)                      /* never trust what was stored 
         set.pl_max = 4;
     if (set.pl_range < 1 || set.pl_range > PL_KEYS)
         set.pl_range = 13;
+    if (set.pu_speed >= PU_SPEED_N)
+        set.pu_speed = 0;
+    if (set.pu_len < PU_LEN_MIN || set.pu_len > 100)
+        set.pu_len = 50;
+    if (set.pu_fade >= PU_FADE_N)
+        set.pu_fade = 4;
+    if (set.pu_note > PU_NOTE_MAX || set.pu_note < -PU_NOTE_MAX)
+        set.pu_note = 0;
 }
 
 static void data_load(void)                      /* defaults, then the record over them */

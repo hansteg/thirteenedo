@@ -26,7 +26,8 @@ square) for all voices, a shared low-pass, a plate reverb, long fades.
 | ENV | Toggles the waves' LFO page: KNOB 1..4 the LFO rate of SINE, TRI, SAW, SQUARE (OFF and BEAT's rates; the LFOs are sines). LED lit on the page and while any runs |
 | PLAY | Starts / stops the random player; LED lit while it runs |
 | SEQ | Toggles the player's page: KNOB 1 EVERY (1, 2, 3, 5, 8, 10, 15, 20, 30, 45 s, 1, 1.5, 2, 3, 4, 5 min), KNOB 2 LENGTH (2, 3, 5, 8, 10, 15, 20, 30, 45 s, 1, 1.5, 2, 3, 4, 5, 7.5, 10 min), KNOB 3 MAX (1..27 notes), KNOB 4 RANGE (1..27 keys) |
-| SCL, EDIT, GLO, ARP, REC | Unused |
+| SEL | (B_SCL in the platform's table, printed SEL.) Toggles the pulse's page: KNOB 1 SPEED (OFF, every 0.5, 0.75, 1, 1.5, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 30, 45, 60 s), KNOB 2 LENGTH (10..100 %, 5 a detent), KNOB 3 FADE (0.05, 0.1, 0.2, 0.3, 0.5, 0.75, 1, 1.5, 2 s), KNOB 4 NOTE (-26..+26 13EDO steps around C4). LED lit on the page and while the pulse runs |
+| EDIT, GLO, ARP, REC | Unused |
 | OCT− + OCT+ held 5 s | Reserved by the platform (boot mode, recovery) |
 
 ## The screen
@@ -82,6 +83,15 @@ It keeps a list of its own notes and never touches any other: a key tapped on on
 stops it and releases its notes (they fade out with FADE); HOME stops it too. Its notes look like yours on the screen
 and the keys. Its settings are stored; whether it runs is not.
 
+## The pulse
+
+A 28th voice of its own (the audio ISR's snd.v[NV]): never latched, stolen, shed or counted among the 27, in the
+middle of the stereo field; the same wave mix, beating, filter and reverb as the drones. Each period (SPEED) its gate
+opens for LENGTH % of it, from the period's start; its envelope rises and falls at its own FADE rate (not SELECT's),
+squared like the drones'. Its note is set at each period's start, so NOTE turned waits for the next pulse. SPEED from
+OFF: a pulse at once; to OFF: the last one fades out. Its key's LED is lit while its gate is open (if the key is in
+the current OCT). Its settings are stored, SPEED included: a saved pulse starts at power-on.
+
 ## What is stored
 
 One record (store slot 34, this app's own ID): the mix, the fade, the beat, the filter, the octave; from v0.3 (record
@@ -92,7 +102,7 @@ low 30, high 80, sine); BEAT is an index into the rate table, a record of versio
 steps to the nearest rate. From v0.5 (record version 4) the waves' LFOs, four rates and four shapes (defaults: OFF,
 sine). Record version 5 (v0.6..v0.7) held the overtones (since removed: their 16 bytes stay reserved and are
 ignored). From v0.8 (record version 6) the player's four settings (defaults: every 15 s, 30 s long, 4 notes, 13
-keys). Latched drones are
+keys). From v0.10 (record version 7) the pulse's four settings (defaults: OFF, 50 %, 0.5 s, C4). Latched drones are
 not stored.
 
 ## MIDI
@@ -115,4 +125,5 @@ None in v0.1: MIDI in is read and dropped, nothing is sent.
 6. v0.6..v0.7: four 13EDO overtones per drone (removed in v0.8: a key does the same).
 7. v0.8: back to three oscillators per drone; the random player (PLAY, SEQ page).
 8. v0.9: the waves' LFOs all sines, their four rates on the ENV page (SCL unused again).
-9. Hardware check: levels, the CPU load with every key latched and the filter on, the feel of the encoders.
+9. v0.10: the slow pulse (SEL page).
+10. Hardware check: levels, the CPU load with every key latched and the filter on, the feel of the encoders.

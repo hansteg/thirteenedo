@@ -598,7 +598,6 @@ static void wave_lfos(void)
     host_frame();                                /* (a frame takes the buttons before the knobs) */
     press(B_ENV);
     check("ENV again: the waves; ENV's LED stays lit (its LFOs run)", ui.page == PG_WAVES && host_led[panel.btn[B_ENV]]);
-    check("SCL: nothing (free again)", (press(B_SCL), ui.page == PG_WAVES));
     lint("layout lint: the waves page with two LFOs");
     host_png("build/shots/waves_lfo.png");
 
@@ -750,6 +749,89 @@ static void player(void)
     quiet();
 }
 
+/* -------------------------------------------------------------- the pulse --- */
+static void pulse(void)
+{
+    uint32_t b, edges = 0, open = 0, was = 0, led_ok = 1, total = 3u * 2756u;   /* 3 periods of 2 s, in blocks */
+    static int32_t o[2 * CTL];
+    quiet();
+    press(B_SCL);
+    check("SEL: the pulse page, its LED lit", ui.page == PG_SEL && host_led[panel.btn[B_SCL]]);
+    check("... the defaults: OFF, 50 %, 0.50 s, C4", set.pu_speed == 0u && set.pu_len == 50u &&
+                                                     PU_FADE_MS[set.pu_fade] == 500u && set.pu_note == 0);
+    host_turn(EN_K1, 5);
+    host_turn(EN_K2, -4);
+    host_turn(EN_K3, -9);
+    host_turn(EN_K4, 5);
+    host_frame();
+    check("SEL page: KNOB 1..4: every 2 s, 30 %, 0.05 s, +5", PU_PERIOD_MS[set.pu_speed] == 2000u && set.pu_len == 30u &&
+                                                             PU_FADE_MS[set.pu_fade] == 50u && set.pu_note == 5);
+    {
+        char a[24], w[24];
+        uint32_t max;
+        knob_text(a, 0, knob_val(0, &max));
+        knob_text(w, 3, knob_val(3, &max));
+        check("SEL page: \"EVERY 2 s\", \"+5  341.6 Hz\"", str_eq(a, "EVERY 2 s") && str_eq(w, "+5  341.6 Hz"));
+        if (!str_eq(w, "+5  341.6 Hz"))
+            printf("  (%s)\n", w);
+    }
+    lint("layout lint: the pulse page");
+    host_png("build/shots/pulse.png");
+    set.pu_speed = 2;                            /* the widest texts: "EVERY 0.75 s", "-26  65.4 Hz" */
+    set.pu_note = -PU_NOTE_MAX;
+    host_frame();
+    lint("layout lint: the pulse page at its widest");
+    set.pu_speed = 5;
+    set.pu_note = 0;
+    set.fade = 21;                               /* FADE 60 s: the pulse does not care */
+    host_frame();
+    for (b = 0; b < total; b++) {
+        host_render(o, CTL);
+        if ((b & 21u) == 0u)
+            host_frame();
+        open += snd.pub_pulse;
+        edges += snd.pub_pulse && !was;
+        if ((b & 21u) == 0u && b > 2u)
+            led_ok &= host_led[14u + 13u] == (snd.pub_pulse != 0);
+        was = snd.pub_pulse;
+    }
+    check("SPEED 2 s: three pulses in 6 s", edges == 3u);
+    check("LENGTH 30 %: open 30 % of the time", open > total * 29u / 100u && open < total * 31u / 100u);
+    check("its key (13: C4) lights while it sounds", led_ok);
+    check("not a drone: nothing latched", held() == 0u);
+    snd.pu_t = 0;                                /* a pulse begins: after 0.1 s at full, FADE (60 s) notwithstanding */
+    for (b = 0; b < 138u; b++)
+        host_render(o, CTL);
+    check("its own fade (0.05 s): full within 0.1 s, FADE (60 s) ignored", snd.v[NV].env == ENV_ONE);
+    for (b = 0; b < 1100u; b++)                  /* to the period's end: closed, faded */
+        host_render(o, CTL);
+    host_render(o, CTL);
+    {
+        int32_t pk = 0;
+        uint32_t i;
+        for (i = 0; i < 2u * CTL; i++)
+            pk = o[i] > pk ? o[i] : -o[i] > pk ? -o[i] : pk;
+        check("between the pulses: exact silence", pk == 0 && !snd.pub_pulse);
+    }
+    set.pu_len = 100;                            /* always open: its pitch */
+    set.pu_note = 5;
+    snd.pu_t = 0;
+    host_frame();
+    render(SEC);
+    {
+        double f = freq_of(SEC / 2u, SEC / 2u), want = 261.63 * pow(2.0, 5.0 / 13.0);
+        check("NOTE +5: 341.6 Hz", fabs(f - want) < 0.2);
+    }
+    set.pu_speed = 0;
+    host_frame();
+    render(SEC / 2u);
+    check("SPEED OFF: it fades out, silent", peak(SEC / 4u, SEC / 4u) == 0 && !snd.pub_pulse);
+    press(B_SCL);
+    check("SEL again: the waves; its LED dark (the pulse off)", ui.page == PG_WAVES && !host_led[panel.btn[B_SCL]]);
+    set_defaults();
+    quiet();
+}
+
 /* ---------------------------------------------------------------- record --- */
 static void record(void)
 {
@@ -769,6 +851,8 @@ static void record(void)
     set.wlfo_shape[W_SQUARE] = LFO_RANDOM;
     set.pl_every = 3;
     set.pl_max = 9;
+    set.pu_speed = 7;
+    set.pu_note = -4;
     host_frame();
     press(B_SAVE);
     check("SAVE: saved", ui.saved == 1);
@@ -778,7 +862,8 @@ static void record(void)
                                           set.filter == 61u && set.oct == -1 && set.rv_decay == 88u &&
                                           set.lfo_rate == 7u && set.lfo_lo == 12u && set.lfo_hi == 77u && set.lfo_shape == LFO_TRI &&
                                           set.wlfo_rate[W_SAW] == 9u && set.wlfo_shape[W_SQUARE] == LFO_RANDOM &&
-                                          set.pl_every == 3u && set.pl_max == 9u);
+                                          set.pl_every == 3u && set.pl_max == 9u && set.pu_speed == 7u &&
+                                          set.pu_note == -4);
     host_press(B_SAVE, 1);
     frames(40);
     host_press(B_SAVE, 0);
@@ -818,7 +903,8 @@ static void record(void)
             store_save(SET_SLOT, APP_ID, &v5, (uint32_t)((char *)&v5.pl_every - (char *)&v5));
             data_load();
             check("a v0.6/v0.7 record: its values, the player's defaults", set.mix[W_TRI] == 33u &&
-                  set.wlfo_rate[W_SQUARE] == 12u && set.pl_every == 6u && set.pl_range == 13u);
+                  set.wlfo_rate[W_SQUARE] == 12u && set.pl_every == 6u && set.pl_range == 13u &&
+                  set.pu_speed == 0u && set.pu_len == 50u);
         }
         check("... its BEAT converted to the new steps (0.50 Hz)", RATE_CHZ[set.beat] == 50u);
     }
@@ -834,6 +920,7 @@ int main(void)
     lfo_page();
     wave_lfos();
     player();
+    pulse();
     record();
     printf(failed ? "app test FAILED (%d)\n" : "app test passed\n", failed);
     return failed != 0;

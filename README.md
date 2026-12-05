@@ -33,6 +33,7 @@ keys do not mean anything here: in 13EDO there are 13 notes to the octave, not 1
 | **ENV** | The waves' LFOs (sines): KNOB 1–4 the RATE of SINE, TRI, SAW, SQUARE (OFF, 0.01–4 Hz). A running LFO sweeps its wave over the whole 0–100 % (the mix page shows LFO); OFF gives the knob's level back. ENV again: back to the wave mix. The LED stays lit while one of the LFOs runs |
 | **PLAY** | Starts / stops the random player (its LED lit while it runs). Stopping fades out its notes; yours stay |
 | **SEQ** | The player's page: KNOB 1 EVERY (on average a new note every 1 s … 5 min), KNOB 2 LENGTH (each sounding on average 2 s … 10 min), KNOB 3 MAX (its notes at once, 1–27), KNOB 4 RANGE (the keys it picks from around the middle, 1–27, at the current OCT). Each wait and length varies 0.5–1.5 × |
+| **SEL** | The pulse's page: KNOB 1 SPEED (one note every 0.5 s … 60 s, or OFF), KNOB 2 LENGTH (10–100 % of each period), KNOB 3 FADE (its own fade in and out, 0.05–2 s: not SELECT's), KNOB 4 NOTE (a 13EDO step, ±26 around C4). Its own voice (never latched, stolen or dropped); its key lights while it sounds. The LED stays lit while the pulse runs |
 | **HOME** | All drones off (they fade out), the player too |
 | **SAVE** | Tap: keep the settings. Hold: the defaults (not saved until the next tap) |
 | **MASTER** | Output level |
