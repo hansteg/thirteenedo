@@ -658,8 +658,8 @@ static void player(void)
     uint32_t i, most = 0, seen = 0, outside = 0, mine_ok = 1;
     uint64_t ids = 0;
     quiet();
-    press(B_SEQ);
-    check("SEQ: the player page, its LED lit", ui.page == PG_SEQ && host_led[panel.btn[B_SEQ]]);
+    press(B_EDIT);
+    check("EDIT: the player page, its LED lit", ui.page == PG_SEQ && host_led[panel.btn[B_EDIT]]);
     check("... the defaults: every 15 s, 30 s long, 4 notes, 13 keys",
           PL_EVERY_S[set.pl_every] == 15u && PL_LENGTH_S[set.pl_length] == 30u && set.pl_max == 4u && set.pl_range == 13u);
     host_turn(EN_K1, -99);
@@ -745,7 +745,7 @@ static void player(void)
         render(SEC / 2u);
         check("HOME: everything off, the player too", !pl.on && held() == 0u);
     }
-    press(B_SEQ);
+    press(B_EDIT);
     quiet();
 }
 
@@ -755,8 +755,8 @@ static void pulse(void)
     uint32_t b, edges = 0, open = 0, was = 0, led_ok = 1, total = 3u * 2756u;   /* 3 periods of 2 s, in blocks */
     static int32_t o[2 * CTL];
     quiet();
-    press(B_SCL);
-    check("SEL: the pulse page, its LED lit", ui.page == PG_SEL && host_led[panel.btn[B_SCL]]);
+    press(B_ARP);
+    check("ARP: the pulse page, its LED lit", ui.page == PG_SEL && host_led[panel.btn[B_ARP]]);
     check("... the defaults: OFF, 50 %, 0.50 s, C4", set.pu_speed == 0u && set.pu_len == 50u &&
                                                      PU_FADE_MS[set.pu_fade] == 500u && set.pu_note == 0);
     host_turn(EN_K1, 5);
@@ -764,23 +764,35 @@ static void pulse(void)
     host_turn(EN_K3, -9);
     host_turn(EN_K4, 5);
     host_frame();
-    check("SEL page: KNOB 1..4: every 2 s, 30 %, 0.05 s, +5", PU_PERIOD_MS[set.pu_speed] == 2000u && set.pu_len == 30u &&
+    check("ARP page: KNOB 1..4: every 2 s, 30 %, 0.05 s, +5", PU_PERIOD_MS[set.pu_speed] == 2000u && set.pu_len == 30u &&
                                                              PU_FADE_MS[set.pu_fade] == 50u && set.pu_note == 5);
     {
         char a[24], w[24];
         uint32_t max;
         knob_text(a, 0, knob_val(0, &max));
         knob_text(w, 3, knob_val(3, &max));
-        check("SEL page: \"EVERY 2 s\", \"+5  341.6 Hz\"", str_eq(a, "EVERY 2 s") && str_eq(w, "+5  341.6 Hz"));
+        check("ARP page: \"EVERY 2 s\", \"+5  341.6 Hz\"", str_eq(a, "EVERY 2 s") && str_eq(w, "+5  341.6 Hz"));
         if (!str_eq(w, "+5  341.6 Hz"))
             printf("  (%s)\n", w);
     }
     lint("layout lint: the pulse page");
     host_png("build/shots/pulse.png");
-    set.pu_speed = 2;                            /* the widest texts: "EVERY 0.75 s", "-26  65.4 Hz" */
-    set.pu_note = -PU_NOTE_MAX;
+    set.pu_speed = 2;                            /* the widest texts: "EVERY 0.75 s", "+39  2093.0 Hz" */
+    set.pu_note = PU_NOTE_MAX;
     host_frame();
     lint("layout lint: the pulse page at its widest");
+    set.pu_note = -PU_NOTE_MAX;
+    host_frame();
+    lint("layout lint: the pulse page, its lowest note");
+    {
+        char lo[24], hi[24];
+        knob_text(lo, 3, 0);
+        knob_text(hi, 3, 2u * PU_NOTE_MAX);
+        check("NOTE: from -39 (32.7 Hz, the lowest step) to +39 (2093 Hz, the highest)",
+              str_eq(lo, "-39  32.7 Hz") && str_eq(hi, "+39  2093.0 Hz"));
+        if (!str_eq(lo, "-39  32.7 Hz") || !str_eq(hi, "+39  2093.0 Hz"))
+            printf("  (%s, %s)\n", lo, hi);
+    }
     set.pu_speed = 5;
     set.pu_note = 0;
     set.fade = 21;                               /* FADE 60 s: the pulse does not care */
@@ -826,8 +838,8 @@ static void pulse(void)
     host_frame();
     render(SEC / 2u);
     check("SPEED OFF: it fades out, silent", peak(SEC / 4u, SEC / 4u) == 0 && !snd.pub_pulse);
-    press(B_SCL);
-    check("SEL again: the waves; its LED dark (the pulse off)", ui.page == PG_WAVES && !host_led[panel.btn[B_SCL]]);
+    press(B_ARP);
+    check("ARP again: the waves; its LED dark (the pulse off)", ui.page == PG_WAVES && !host_led[panel.btn[B_ARP]]);
     set_defaults();
     quiet();
 }

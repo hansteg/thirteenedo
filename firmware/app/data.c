@@ -30,12 +30,12 @@ typedef struct {
     uint8_t wlfo_shape[NWAVES];  /* v0.5..v0.8: their shapes; since v0.9 all sines: ignored (the layout is append-only) */
     uint8_t reserved5[16];       /* SET_VER 5 (v0.6..v0.7): the overtones, since removed (kept: the layout is
                                   * append-only); ignored */
-    /* SET_VER 6 (v0.8): the random player (SEQ page; PLAY starts and stops it) */
+    /* SET_VER 6 (v0.8): the random player (EDIT page; PLAY starts and stops it) */
     uint8_t pl_every;            /* an index into PL_EVERY_S: on average a new note every .. */
     uint8_t pl_length;           /* an index into PL_LENGTH_S: on average sounding for .. */
     uint8_t pl_max;              /* 1..27: its notes at most at once */
     uint8_t pl_range;            /* 1..27: the keys it picks from, around the middle key (at the current OCT) */
-    /* SET_VER 7 (v1.0): the pulse (SEL page) */
+    /* SET_VER 7 (v1.0): the pulse (ARP page) */
     uint8_t pu_speed;            /* an index into PU_PERIOD_MS, 0 = OFF */
     uint8_t pu_len;              /* 10..100: % of the period the note sounds (from the start of its fade in) */
     uint8_t pu_fade;             /* an index into PU_FADE_MS: its own fade in and out */
@@ -72,7 +72,7 @@ static const uint16_t PU_PERIOD_MS[] = {0, 500, 750, 1000, 1500, 2000, 3000, 400
 static const uint16_t PU_FADE_MS[] = {50, 100, 200, 300, 500, 750, 1000, 1500, 2000};
 #define PU_SPEED_N (sizeof PU_PERIOD_MS / sizeof PU_PERIOD_MS[0])
 #define PU_FADE_N (sizeof PU_FADE_MS / sizeof PU_FADE_MS[0])
-#define PU_NOTE_MAX 26           /* two 13EDO octaves either side of C4 */
+#define PU_NOTE_MAX 39           /* three 13EDO octaves either side of C4: the lowest and highest steps (STEP_LO, STEP_HI) */
 #define PU_LEN_MIN 10
 #define KEY_MID 13               /* the middle key (k = 13) is C4 at OCT 0: the 27 keys run C3 .. C4 .. C5 */
 

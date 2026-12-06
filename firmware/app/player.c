@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 Hans Tammen */
-/* The random player (docs/SPEC.md "The random player"), in the main loop. PLAY starts and stops it; the SEQ page sets
+/* The random player (docs/SPEC.md "The random player"), in the main loop. PLAY starts and stops it; the EDIT page sets
  * EVERY (a new note on average every ..), LENGTH (each sounding on average ..), MAX (its notes at once) and RANGE (the
  * keys it picks from, around the middle key, at the current OCT). Each wait and each length is the setting times a
  * random 0.5 .. 1.5.

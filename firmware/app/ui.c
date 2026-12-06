@@ -15,7 +15,7 @@
 enum { A_BAND, A_CIRCLE, A_PARAMS, A_MIX, A_STATUS, NAREAS };
 enum { PG_WAVES, PG_FX, PG_LFO, PG_ENV, PG_SEQ, PG_SEL, NPAGES };   /* what KNOB 1..4 set and the lower area
                                                  * shows; ENV: the four waves' LFO rates (sines), SEQ: the random
-                                                 * player, SEL (B_SCL, printed SEL on the panel): the pulse */
+                                                 * player (on EDIT), SEL: the pulse (on ARP) */
 
 #define BAND_H 18
 #define TOP_Y 22                 /* the circle (left) and the three values (right): 22..142 */
@@ -311,10 +311,10 @@ static void draw_status(void)
                    ui.page == PG_FX    ? "KNOBS: REVERB   FX: BACK TO WAVES"
                    : ui.page == PG_LFO ? "KNOBS: FILTER LFO   LFO: BACK TO WAVES"
                    : ui.page == PG_ENV ? "KNOBS: THE WAVES' LFOS   ENV: BACK"
-                   : ui.page == PG_SEL ? "KNOBS: THE PULSE   SEL: BACK"
-                   : ui.page == PG_SEQ ? (pl.on ? "PLAYER ON   PLAY: STOP   SEQ: BACK" : "PLAY: START THE PLAYER   SEQ: BACK")
-                   : pl.on             ? "PLAYER ON   PLAY: STOP   SEQ: ITS SETTINGS"
-                                       : "FX: REVERB   LFO: FILTER   SEQ: PLAYER",
+                   : ui.page == PG_SEL ? "KNOBS: THE PULSE   ARP: BACK"
+                   : ui.page == PG_SEQ ? (pl.on ? "PLAYER ON   PLAY: STOP   EDIT: BACK" : "PLAY: START THE PLAYER   EDIT: BACK")
+                   : pl.on             ? "PLAYER ON   PLAY: STOP   EDIT: ITS SETTINGS"
+                                       : "FX: REVERB   LFO: FILTER   EDIT: PLAYER",
                    C_MID, C_SURF);
     cv_blit(0, STATUS_Y);
 }
@@ -481,10 +481,10 @@ static void ui_buttons(void)
                     msg("PLAYER ON");
                 }
                 break;
-            case B_SEQ:
+            case B_EDIT:                         /* the player's page (EDIT, below PLAY) */
                 ui.page = ui.page == PG_SEQ ? PG_WAVES : PG_SEQ;
                 break;
-            case B_SCL:                          /* printed SEL */
+            case B_ARP:                          /* the pulse's page */
                 ui.page = ui.page == PG_SEL ? PG_WAVES : PG_SEL;
                 break;
             case B_FX:
@@ -557,8 +557,8 @@ static void ui_leds(void)                        /* the keys whose step is latch
                  (b == B_FX && ui.page == PG_FX) || (b == B_LFO && (ui.page == PG_LFO || set.lfo_rate)) ||
                  (b == B_ENV && (ui.page == PG_ENV || wlfo_on(W_SINE) || wlfo_on(W_TRI) || wlfo_on(W_SAW) ||
                                  wlfo_on(W_SQUARE))) ||
-                 (b == B_SEQ && ui.page == PG_SEQ) || (b == B_PLAY && pl.on) ||
-                 (b == B_SCL && (ui.page == PG_SEL || set.pu_speed));
+                 (b == B_EDIT && ui.page == PG_SEQ) || (b == B_PLAY && pl.on) ||
+                 (b == B_ARP && (ui.page == PG_SEL || set.pu_speed));
         fm1_led_key(panel.btn[b], on);
     }
 }

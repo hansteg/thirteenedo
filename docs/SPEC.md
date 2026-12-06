@@ -25,9 +25,9 @@ square) for all voices, a shared low-pass, a plate reverb, long fades.
 | MASTER | Output level |
 | ENV | Toggles the waves' LFO page: KNOB 1..4 the LFO rate of SINE, TRI, SAW, SQUARE (OFF and BEAT's rates; the LFOs are sines). LED lit on the page and while any runs |
 | PLAY | Starts / stops the random player; LED lit while it runs |
-| SEQ | Toggles the player's page: KNOB 1 EVERY (1, 2, 3, 5, 8, 10, 15, 20, 30, 45 s, 1, 1.5, 2, 3, 4, 5 min), KNOB 2 LENGTH (2, 3, 5, 8, 10, 15, 20, 30, 45 s, 1, 1.5, 2, 3, 4, 5, 7.5, 10 min), KNOB 3 MAX (1..27 notes), KNOB 4 RANGE (1..27 keys) |
-| SEL | (B_SCL in the platform's table, printed SEL.) Toggles the pulse's page: KNOB 1 SPEED (OFF, every 0.5, 0.75, 1, 1.5, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 30, 45, 60 s), KNOB 2 LENGTH (10..100 %, 5 a detent), KNOB 3 FADE (0.05, 0.1, 0.2, 0.3, 0.5, 0.75, 1, 1.5, 2 s), KNOB 4 NOTE (-26..+26 13EDO steps around C4). LED lit on the page and while the pulse runs |
-| EDIT, GLO, ARP, REC | Unused |
+| EDIT | Toggles the player's page: KNOB 1 EVERY (1, 2, 3, 5, 8, 10, 15, 20, 30, 45 s, 1, 1.5, 2, 3, 4, 5 min), KNOB 2 LENGTH (2, 3, 5, 8, 10, 15, 20, 30, 45 s, 1, 1.5, 2, 3, 4, 5, 7.5, 10 min), KNOB 3 MAX (1..27 notes), KNOB 4 RANGE (1..27 keys) |
+| ARP | Toggles the pulse's page: KNOB 1 SPEED (OFF, every 0.5, 0.75, 1, 1.5, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 30, 45, 60 s), KNOB 2 LENGTH (10..100 %, 5 a detent), KNOB 3 FADE (0.05, 0.1, 0.2, 0.3, 0.5, 0.75, 1, 1.5, 2 s), KNOB 4 NOTE (-39..+39 13EDO steps around C4: the lowest to the highest step, 32.7 .. 2093 Hz). LED lit on the page and while the pulse runs |
+| SEL (B_SCL), GLO, SEQ, REC | Unused |
 | OCT− + OCT+ held 5 s | Reserved by the platform (boot mode, recovery) |
 
 ## The screen
@@ -123,7 +123,8 @@ None in v0.1: MIDI in is read and dropped, nothing is sent.
 4. v0.4: BEAT from 0.01 Hz, the filter LFO on the LFO page.
 5. v0.5: an LFO on each wave's level (SCL, ENV pages).
 6. v0.6..v0.7: four 13EDO overtones per drone (removed in v0.8: a key does the same).
-7. v0.8: back to three oscillators per drone; the random player (PLAY, SEQ page).
+7. v0.8: back to three oscillators per drone; the random player (PLAY, EDIT page).
 8. v0.9: the waves' LFOs all sines, their four rates on the ENV page (SCL unused again).
-9. v1.0: the slow pulse (SEL page).
-10. Hardware check: levels, the CPU load with every key latched and the filter on, the feel of the encoders.
+9. v1.0: the slow pulse (ARP page).
+10. v1.1: the player's page on EDIT, the pulse's on ARP; the pulse's NOTE over the whole range (±39).
+11. Hardware check: levels, the CPU load with every key latched and the filter on, the feel of the encoders.
