@@ -660,15 +660,51 @@ static void player(void)
     quiet();
     press(B_EDIT);
     check("EDIT: the player page, its LED lit", ui.page == PG_SEQ && host_led[panel.btn[B_EDIT]]);
-    check("... the defaults: every 15 s, 30 s long, 4 notes, 13 keys",
-          PL_EVERY_S[set.pl_every] == 15u && PL_LENGTH_S[set.pl_length] == 30u && set.pl_max == 4u && set.pl_range == 13u);
+    check("... the defaults: every 15 s, 30 s long, 4 notes, steps -6..+6",
+          PL_EVERY_S[set.pl_every] == 15u && PL_LENGTH_S[set.pl_length] == 30u && set.pl_max == 4u && set.pl_lo == -6 &&
+          set.pl_hi == 6);
     host_turn(EN_K1, -99);
     host_turn(EN_K2, -99);
     host_turn(EN_K3, -1);
-    host_turn(EN_K4, -8);
+    host_turn(EN_K4, 5);                         /* unused on this page */
     host_frame();
-    check("SEQ page: KNOB 1..4: every 1 s, 2 s long, 3 notes, 5 keys",
-          PL_EVERY_S[set.pl_every] == 1u && PL_LENGTH_S[set.pl_length] == 2u && set.pl_max == 3u && set.pl_range == 5u);
+    check("player page 1: KNOB 1..3: every 1 s, 2 s long, 3 notes; KNOB 4 changes nothing",
+          PL_EVERY_S[set.pl_every] == 1u && PL_LENGTH_S[set.pl_length] == 2u && set.pl_max == 3u && set.pl_lo == -6 &&
+          set.pl_hi == 6);
+    lint("layout lint: player page 1");
+    host_png("build/shots/player1.png");
+    press(B_EDIT);
+    check("EDIT again: player page 2 (LOW, HIGH), EDIT still lit", ui.page == PG_SEQ2 && host_led[panel.btn[B_EDIT]]);
+    host_turn(EN_K1, 4);
+    host_turn(EN_K2, -4);
+    host_turn(EN_K3, 9);                         /* unused */
+    host_frame();
+    check("player page 2: LOW -2, HIGH +2", set.pl_lo == -2 && set.pl_hi == 2 && set.pl_max == 3u);
+    {
+        char a[24], b[24];
+        uint32_t max;
+        knob_text(a, 0, knob_val(0, &max));
+        knob_text(b, 1, knob_val(1, &max));
+        check("player page 2: \"-2  235.2 Hz\", \"+2  291.1 Hz\"", str_eq(a, "-2  235.2 Hz") && str_eq(b, "+2  291.1 Hz"));
+        if (!str_eq(a, "-2  235.2 Hz") || !str_eq(b, "+2  291.1 Hz"))
+            printf("  (%s, %s)\n", a, b);
+    }
+    lint("layout lint: player page 2");
+    host_png("build/shots/player2.png");
+    {   /* the whole range: -39 (32.7 Hz) .. +39 (2093 Hz), independent of OCT */
+        int8_t lo = set.pl_lo, hi = set.pl_hi;
+        host_turn(EN_K1, -99);
+        host_turn(EN_K2, 99);
+        host_frame();
+        check("LOW and HIGH over the whole range: -39 .. +39", set.pl_lo == STEP_LO && set.pl_hi == STEP_HI);
+        lint("layout lint: player page 2 at its widest");
+        set.pl_lo = lo;
+        set.pl_hi = hi;
+        host_frame();
+    }
+    press(B_EDIT);
+    check("EDIT a third time: the waves", ui.page == PG_WAVES);
+    press(B_EDIT);
     {
         char a[16], b[16], c[16];
         fmt_secs(a, 45);
@@ -679,13 +715,14 @@ static void player(void)
     host_turn(EN_K2, 99);
     host_turn(EN_K1, 99);
     host_frame();
-    lint("layout lint: the player page at its widest");
+    lint("layout lint: player page 1 at its widest");
     host_turn(EN_K1, -99);
     host_turn(EN_K2, -99);
     host_frame();
 
     key(13);                                     /* your drone, C4 (step 0, inside the player's range) */
     render(CTL * 8u);
+    press(B_OCTUP);                              /* OCT moves the keys, not the player's steps */
     press(B_PLAY);
     check("PLAY: the player runs, its LED lit", pl.on && host_led[panel.btn[B_PLAY]]);
     lint("layout lint: the player page, running");
@@ -704,7 +741,8 @@ static void player(void)
     }
     check("the player: notes come and go (more than 3 steps used in 20 s)", __builtin_popcountll(ids) > 3);
     check("the player: MAX 3 notes at once at most", most <= 3u && most >= 2u);
-    check("the player: only the 5 keys around the middle (steps -2..+2)", outside == 0u);
+    check("the player: only LOW..HIGH (steps -2..+2), OCT +1 notwithstanding", outside == 0u);
+    press(B_OCTDN);
     check("the player: your drone untouched, never picked", mine_ok && !(ids & (1ull << 40)));
     check("the player: sounding most of the time", seen > 20u * 63u * 3u / 4u);
     {   /* a tap on one of its notes takes it over */
@@ -745,6 +783,7 @@ static void player(void)
         render(SEC / 2u);
         check("HOME: everything off, the player too", !pl.on && held() == 0u);
     }
+    press(B_EDIT);
     press(B_EDIT);
     quiet();
 }
@@ -865,6 +904,8 @@ static void record(void)
     set.pl_max = 9;
     set.pu_speed = 7;
     set.pu_note = -4;
+    set.pl_lo = 10;
+    set.pl_hi = -20;
     host_frame();
     press(B_SAVE);
     check("SAVE: saved", ui.saved == 1);
@@ -875,7 +916,7 @@ static void record(void)
                                           set.lfo_rate == 7u && set.lfo_lo == 12u && set.lfo_hi == 77u && set.lfo_shape == LFO_TRI &&
                                           set.wlfo_rate[W_SAW] == 9u && set.wlfo_shape[W_SQUARE] == LFO_RANDOM &&
                                           set.pl_every == 3u && set.pl_max == 9u && set.pu_speed == 7u &&
-                                          set.pu_note == -4);
+                                          set.pu_note == -4 && set.pl_lo == 10 && set.pl_hi == -20);
     host_press(B_SAVE, 1);
     frames(40);
     host_press(B_SAVE, 0);
@@ -915,8 +956,26 @@ static void record(void)
             store_save(SET_SLOT, APP_ID, &v5, (uint32_t)((char *)&v5.pl_every - (char *)&v5));
             data_load();
             check("a v0.6/v0.7 record: its values, the player's defaults", set.mix[W_TRI] == 33u &&
-                  set.wlfo_rate[W_SQUARE] == 12u && set.pl_every == 6u && set.pl_range == 13u &&
+                  set.wlfo_rate[W_SQUARE] == 12u && set.pl_every == 6u && set.pl_lo == -6 && set.pl_hi == 6 &&
                   set.pu_speed == 0u && set.pu_len == 50u);
+        }
+        {   /* a v1.0/v1.1 record (version 7): its RANGE becomes the same steps as LOW and HIGH */
+            static const uint8_t RG[3] = {5, 27, 1};
+            static const int8_t LO[3] = {-2, -13, 0}, HI[3] = {2, 13, 0};
+            settings_t v7;
+            uint32_t i;
+            int ok = 1;
+            for (i = 0; i < 3u; i++) {
+                set_defaults();
+                v7 = set;
+                v7.ver = 7;
+                v7.pl_range = RG[i];
+                v7.pu_note = 11;
+                store_save(SET_SLOT, APP_ID, &v7, (uint32_t)((char *)&v7.pl_lo - (char *)&v7));
+                data_load();
+                ok &= set.pl_lo == LO[i] && set.pl_hi == HI[i] && set.pu_note == 11;
+            }
+            check("a v1.0/v1.1 record: RANGE 5, 27, 1 -> LOW..HIGH -2..+2, -13..+13, 0..0", ok);
         }
         check("... its BEAT converted to the new steps (0.50 Hz)", RATE_CHZ[set.beat] == 50u);
     }

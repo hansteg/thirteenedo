@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 Hans Tammen */
-/* The random player (docs/SPEC.md "The random player"), in the main loop. PLAY starts and stops it; the EDIT page sets
- * EVERY (a new note on average every ..), LENGTH (each sounding on average ..), MAX (its notes at once) and RANGE (the
- * keys it picks from, around the middle key, at the current OCT). Each wait and each length is the setting times a
+/* The random player (docs/SPEC.md "The random player"), in the main loop. PLAY starts and stops it; its two EDIT pages
+ * set EVERY (a new note on average every ..), LENGTH (each sounding on average ..), MAX (its notes at once), and LOW
+ * and HIGH (the steps it picks from, anywhere in Thirteen's range, independent of OCT). Each wait and each length is the setting times a
  * random 0.5 .. 1.5.
  *
  * It keeps a list of its own notes and leaves every other drone alone: it never picks a step that sounds (latched or
@@ -112,17 +112,22 @@ static void pl_frame(void)
     if (pl.n >= set.pl_max || pl.n >= PL_KEYS)
         return;
     {
-        int32_t cand[PL_KEYS], lo = KEY_MID - (int32_t)(set.pl_range - 1u) / 2, k;
+        int32_t cand[STEP_N], lo = set.pl_lo, hi = set.pl_hi, k;
         uint32_t nc = 0, held = 0, j;
         for (j = 0; j < NV; j++)
             held += snd.pub_state[j] == 2u;
         if (held >= NV)                          /* every voice latched: no stealing for the player */
             return;
-        for (k = lo; k < lo + (int32_t)set.pl_range && k < PL_KEYS; k++) {
-            int32_t id = k - KEY_MID + 13 * set.oct;
-            if (k >= 0 && id >= STEP_LO && id <= STEP_HI && !pl_sounding(id))
-                cand[nc++] = id;
+        if (lo > hi) {                           /* LOW above HIGH: the same steps */
+            k = lo;
+            lo = hi;
+            hi = k;
         }
+        lo = lo < STEP_LO ? STEP_LO : lo;
+        hi = hi > STEP_HI ? STEP_HI : hi;
+        for (k = lo; k <= hi; k++)
+            if (!pl_sounding(k))
+                cand[nc++] = k;
         if (!nc)
             return;
         k = cand[pl_rand() % nc];

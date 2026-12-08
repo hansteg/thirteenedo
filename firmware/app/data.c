@@ -34,16 +34,20 @@ typedef struct {
     uint8_t pl_every;            /* an index into PL_EVERY_S: on average a new note every .. */
     uint8_t pl_length;           /* an index into PL_LENGTH_S: on average sounding for .. */
     uint8_t pl_max;              /* 1..27: its notes at most at once */
-    uint8_t pl_range;            /* 1..27: the keys it picks from, around the middle key (at the current OCT) */
+    uint8_t pl_range;            /* v0.8..v1.1: the keys it picked from around the middle; since v1.2 LOW and HIGH
+                                  * (below; a record of version 6 or 7 has them made from this) */
     /* SET_VER 7 (v1.0): the pulse (ARP page) */
     uint8_t pu_speed;            /* an index into PU_PERIOD_MS, 0 = OFF */
     uint8_t pu_len;              /* 10..100: % of the period the note sounds (from the start of its fade in) */
     uint8_t pu_fade;             /* an index into PU_FADE_MS: its own fade in and out */
     int8_t pu_note;              /* its 13EDO step, -PU_NOTE_MAX..+PU_NOTE_MAX around C4 */
+    /* SET_VER 8 (v1.2): the player's bounds, independent of OCT */
+    int8_t pl_lo, pl_hi;         /* the steps it picks from, STEP_LO..STEP_HI around C4 (pl_lo > pl_hi: swapped) */
 } settings_t;
 
-#define SET_VER 7u               /* 1: v0.1..v0.2 (no reverb), 2: v0.3 (no LFO, BEAT in 0.05 Hz steps), 3: v0.4,
-                                  * 4: v0.5, 5: v0.6..v0.7 (overtones, now reserved), 6: v0.8..v0.9 (no pulse) */
+#define SET_VER 8u               /* 1: v0.1..v0.2 (no reverb), 2: v0.3 (no LFO, BEAT in 0.05 Hz steps), 3: v0.4,
+                                  * 4: v0.5, 5: v0.6..v0.7 (overtones, now reserved), 6: v0.8..v0.9 (no pulse),
+                                  * 7: v1.0..v1.1 (the player's RANGE, no LOW / HIGH) */
 #define SET_SLOT 34u             /* clear of Solinaesque (0..32) and Looching 2026 (35) on a shared unit */
 #define MIX_MAX 100
 #define BEAT_MAX (RATE_N - 1u)
@@ -125,11 +129,13 @@ static void set_defaults(void)                   /* a pure sine drone, 4 s fades
     set.pl_every = 6;                            /* 15 s */
     set.pl_length = 7;                           /* 30 s */
     set.pl_max = 4;
-    set.pl_range = 13;                           /* an octave around the middle */
+    set.pl_range = 13;                           /* (unused since v1.2) */
     set.pu_speed = 0;                            /* OFF */
     set.pu_len = 50;
     set.pu_fade = 4;                             /* 0.5 s */
     set.pu_note = 0;                             /* C4 */
+    set.pl_lo = -6;                              /* the 13 steps around C4 (as RANGE 13 was) */
+    set.pl_hi = 6;
 }
 
 static void set_clamp(void)                      /* never trust what was stored (another version, a damaged copy) */
@@ -188,6 +194,10 @@ static void set_clamp(void)                      /* never trust what was stored 
         set.pu_fade = 4;
     if (set.pu_note > PU_NOTE_MAX || set.pu_note < -PU_NOTE_MAX)
         set.pu_note = 0;
+    if (set.pl_lo < STEP_LO || set.pl_lo > STEP_HI)
+        set.pl_lo = -6;
+    if (set.pl_hi < STEP_LO || set.pl_hi > STEP_HI)
+        set.pl_hi = 6;
 }
 
 static void data_load(void)                      /* defaults, then the record over them */
@@ -198,6 +208,11 @@ static void data_load(void)                      /* defaults, then the record ov
     n = store_load(SET_SLOT, APP_ID, &s, sizeof s);
     if (n >= 2) {
         memcpy(&set, &s, (uint32_t)n < sizeof set ? (uint32_t)n : sizeof set);
+        if ((s.ver == 6u || s.ver == 7u) && s.pl_range >= 1u && s.pl_range <= PL_KEYS) {   /* RANGE then: the same keys
+                                                                                     * around the middle, at OCT 0 */
+            set.pl_lo = (int8_t)(-(int32_t)(s.pl_range - 1u) / 2);
+            set.pl_hi = (int8_t)(set.pl_lo + (int32_t)s.pl_range - 1);
+        }
         if (s.ver < 3u && n > 6)                 /* BEAT in 0.05 Hz steps then: the nearest of the new rates */
             set.beat = rate_index((uint32_t)(set.beat > BEAT_OLD_MAX ? BEAT_OLD_MAX : set.beat) * 5u);
         set_clamp();
