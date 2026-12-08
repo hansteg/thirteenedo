@@ -27,6 +27,8 @@ enum { PG_WAVES, PG_FX, PG_LFO, PG_ENV, PG_SEQ, PG_SEL, PG_SEQ2, NPAGES };   /* 
 #define HOLD_MS 500u             /* SAVE held: the defaults */
 #define MSG_MS 1500u
 #define MIX_STEP 2               /* % a detent */
+#define BOUNDS_MS 2000u          /* LOW's and HIGH's keys blink this long */
+#define BLINK_MS 200u
 #define CPU_SHOW_MS 1000u        /* the band's CPU figure: the highest load of the last second */
 #define SHED_Q8 205              /* load shedding above 80 % (audio_cpu_q8 is /256, averaged over ~93 ms) ... */
 #define SHED_MS 150u             /* ... at most one drone every 150 ms (the average needs that long to follow) */
@@ -47,12 +49,16 @@ static struct {
     uint32_t cpu_peak, cpu_shown;  /* the load, % (the highest since cpu_at; what the band shows) */
     uint32_t cpu_at, shed_at;
     uint32_t sig[NAREAS];
+    uint32_t msg_gen;            /* counts the messages: one text in msg_buf can change (the status strip's signature) */
+    char msg_buf[40];
+    uint32_t bounds_until;       /* LOW's and HIGH's keys blink until then (a bound turned, page 2 opened) */
 } ui = {.master_q8 = 256};
 
 static void msg(const char *s)
 {
     ui.msg = s;
     ui.msg_until = fm1_ms + MSG_MS;
+    ui.msg_gen++;
 }
 
 static int msg_on(void) { return ui.msg && (int32_t)(ui.msg_until - fm1_ms) > 0; }
@@ -164,7 +170,7 @@ static const char *const KNOB_NAME[NPAGES][4] = {{"SINE", "TRI", "SAW", "SQUARE"
                                                 {"SINE LFO", "TRI LFO", "SAW LFO", "SQR LFO"},
                                                 {"EVERY", "LENGTH", "MAX", ""},
                                                 {"SPEED", "LENGTH", "FADE", "NOTE"},
-                                                {"LOW", "HIGH", "", ""}};   /* "": a knob the page does not use */
+                                                {"LOW", "HIGH", "FROM", ""}};   /* "": a knob the page does not use */
 
 static int wlfo_on(uint32_t w) { return set.wlfo_rate[w] != 0u; }
 
@@ -201,6 +207,10 @@ static uint32_t knob_val(uint32_t k, uint32_t *max)   /* KNOB k's value on the p
     }
     if (ui.page == PG_SEQ2) {                    /* LOW, HIGH: a step, shown from STEP_LO */
         *max = (uint32_t)(STEP_HI - STEP_LO);
+        if (k == 2u) {
+            *max = PL_FROM_N - 1u;
+            return set.pl_from;
+        }
         return k == 0u ? (uint32_t)(set.pl_lo - STEP_LO) : k == 1u ? (uint32_t)(set.pl_hi - STEP_LO) : 0u;
     }
     if (ui.page == PG_ENV) {                     /* wave k's LFO rate */
@@ -239,7 +249,10 @@ static void fmt_step(char *b, int32_t id)        /* "+5  341.6 Hz", "-13  130.8 
 static void knob_text(char *b, uint32_t k, uint32_t v)
 {
     if (ui.page == PG_SEQ2) {
-        fmt_step(b, (int32_t)v + STEP_LO);
+        if (k == 2u)
+            str_cpy(b, v == PL_FROM_KEYS ? "THE KEYS" : "LOW-HIGH", 9);
+        else
+            fmt_step(b, (int32_t)v + STEP_LO);
         return;
     }
     if (ui.page == PG_SEL) {
@@ -303,17 +316,22 @@ static void draw_mix(void)                       /* KNOB 1..4: the four waves, t
                 bw = wide ? 98 : ui.page == PG_SEL || ui.page == PG_SEQ2 ? 72 : 112;
         if (!KNOB_NAME[ui.page][k][0])           /* a knob this page does not use: an empty row */
             continue;
+        int idle = ui.page == PG_SEQ2 && k < 2u && set.pl_from == PL_FROM_KEYS;   /* LOW, HIGH unused: grey */
         v = knob_val(k, &max);
-        cv_text_on(6, y + 1, &AF_S, KNOB_NAME[ui.page][k], C_MID, C_BG);
+        cv_text_on(6, y + 1, &AF_S, KNOB_NAME[ui.page][k], idle ? C_DIM : C_MID, C_BG);
         cv_rect(bx, y + 4, bw, 8, C_SURF);
-        if (is_shape(k))                         /* the shape: its third of the bar */
+        if (ui.page == PG_SEQ2 && k == 2u)       /* FROM: its half of the bar */
+            cv_rect(bx + bw * (int32_t)v / 2, y + 4, bw / 2, 8, C_ACC);
+        else if (is_shape(k))                    /* the shape: its third of the bar */
             cv_rect(bx + bw * (int32_t)v / 3, y + 4, bw / 3, 8, C_ACC);
+        else if (idle)
+            cv_rect(bx, y + 4, 1 + (bw - 1) * (int32_t)v / (int32_t)max, 8, C_DIM);
         else if (ui.page == PG_WAVES && wlfo_on(k))   /* its LFO moves it over the whole bar */
             cv_rect(bx, y + 4, bw, 8, C_FADE);
         else if (v)
             cv_rect(bx, y + 4, 1 + (bw - 1) * (int32_t)v / (int32_t)max, 8, C_ACC);
         knob_text(b, k, v);
-        cv_text_r(234, y + 1, &AF_S, b, C_TEXT, C_BG);
+        cv_text_r(234, y + 1, &AF_S, b, idle ? C_DIM : C_TEXT, C_BG);
     }
     cv_blit(0, MIX_Y);
 }
@@ -366,7 +384,7 @@ static uint32_t sig_area(uint32_t a)
         }
         break;
     default:
-        h = fnv(h, msg_on() ? (uint32_t)(uintptr_t)ui.msg : 0u);
+        h = fnv(h, msg_on() ? (uint32_t)(uintptr_t)ui.msg + ui.msg_gen : 0u);
         h = fnv(h, ui.page);
         h = fnv(h, pl.on);
         break;
@@ -393,6 +411,29 @@ static void ui_draw(void)
 
 /* ------------------------------------------------------------ controls --- */
 static int32_t clampi(int32_t v, int32_t lo, int32_t hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+static int32_t key_of(int32_t id) { return id - 13 * set.oct + KEY_MID; }   /* its key at this OCT (0..26: on the keys) */
+
+/* LOW or HIGH turned: its key and the other's blink; a bound not on the keys at this OCT: the status strip says at
+ * which OCT it is */
+static void bound_moved(int32_t id, const char *name)
+{
+    int32_t o, best = 99;
+    ui.bounds_until = fm1_ms + BOUNDS_MS;
+    if (key_of(id) >= 0 && key_of(id) < PL_KEYS)
+        return;
+    for (o = -OCT_MAX; o <= OCT_MAX; o++) {      /* the OCT nearest the current one that shows it */
+        int32_t kk = id - 13 * o + KEY_MID;
+        if (kk >= 0 && kk < PL_KEYS && (best == 99 || abs(o - set.oct) < abs(best - set.oct)))
+            best = o;
+    }
+    str_cpy(ui.msg_buf, name, sizeof ui.msg_buf);
+    str_cpy(ui.msg_buf + str_len(ui.msg_buf), ": ON THE KEYS AT OCT ", 22);
+    if (best > 0)
+        str_cpy(ui.msg_buf + str_len(ui.msg_buf), "+", 2);
+    fmt_int(ui.msg_buf + str_len(ui.msg_buf), best);
+    msg(ui.msg_buf);
+}
 
 static void ui_knobs(void)
 {
@@ -428,6 +469,10 @@ static void ui_knobs(void)
                 set.pl_lo = (int8_t)clampi(set.pl_lo + s, STEP_LO, STEP_HI);
             else if (k == 1u)
                 set.pl_hi = (int8_t)clampi(set.pl_hi + s, STEP_LO, STEP_HI);
+            else if (k == 2u)
+                set.pl_from = (uint8_t)clampi(set.pl_from + s, 0, PL_FROM_N - 1);
+            if (k < 2u && set.pl_from == PL_FROM_BOUNDS)
+                bound_moved(k == 0u ? set.pl_lo : set.pl_hi, k == 0u ? "LOW" : "HIGH");
         } else if (ui.page == PG_ENV)
             set.wlfo_rate[k] = (uint8_t)clampi(set.wlfo_rate[k] + s, 0, BEAT_MAX);
         else if (ui.page == PG_LFO) {
@@ -504,6 +549,8 @@ static void ui_buttons(void)
                 break;
             case B_EDIT:                         /* the player's page (EDIT, below PLAY) */
                 ui.page = ui.page == PG_SEQ ? PG_SEQ2 : ui.page == PG_SEQ2 ? PG_WAVES : PG_SEQ;   /* 1, 2, back */
+                if (ui.page == PG_SEQ2 && set.pl_from == PL_FROM_BOUNDS)
+                    ui.bounds_until = fm1_ms + BOUNDS_MS;   /* page 2: where LOW and HIGH are */
                 break;
             case B_ARP:                          /* the pulse's page */
                 ui.page = ui.page == PG_SEL ? PG_WAVES : PG_SEL;
@@ -566,6 +613,14 @@ static void ui_leds(void)                        /* the keys whose step is latch
             if (kk >= 0 && kk < 27)
                 keys |= 1u << kk;
         }
+    if ((int32_t)(ui.bounds_until - fm1_ms) > 0 && set.pl_from == PL_FROM_BOUNDS &&
+        (fm1_ms / BLINK_MS) % 2u == 0u) {        /* LOW's and HIGH's keys blink (on the keys at this OCT) */
+        int32_t lk = key_of(set.pl_lo), hk = key_of(set.pl_hi);
+        if (lk >= 0 && lk < PL_KEYS)
+            keys |= 1u << lk;
+        if (hk >= 0 && hk < PL_KEYS)
+            keys |= 1u << hk;
+    }
     if (snd.pub_pulse) {                         /* the pulse's key, while its gate is open */
         int32_t kk = set.pu_note - 13 * set.oct + KEY_MID;
         if (kk >= 0 && kk < 27)
