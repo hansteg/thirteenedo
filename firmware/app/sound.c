@@ -545,6 +545,17 @@ static __attribute__((noinline)) void snd_sampler(int32_t *l, int32_t *r, uint32
     snd_grains(l, r, n);
 }
 
+/* the source crossfade over a block: a ramp from x0 to x1 (Q15) */
+static __attribute__((noinline)) void snd_xfade(int32_t *l, int32_t *r, uint32_t n, int32_t x0, int32_t x1)
+{
+    uint32_t i;
+    for (i = 0; i < n; i++) {
+        int32_t g = x0 + ((x1 - x0) * (int32_t)i >> 5);   /* (CTL = 32) */
+        l[i] = (int32_t)((int64_t)l[i] * g >> 15);
+        r[i] = (int32_t)((int64_t)r[i] * g >> 15);
+    }
+}
+
 static __attribute__((noinline)) void snd_filter(int32_t *x, uint32_t n, uint32_t ch, const int32_t *a)
 {                                                /* the ZDF state-variable low-pass, in place */
     int32_t ic1 = snd.f_ic1[ch], ic2 = snd.f_ic2[ch];
@@ -673,12 +684,8 @@ static void app_audio(int32_t *out, uint32_t n)
     }
     if (snd.src != SRC_SYNTH)
         snd_sampler(l, r, n);
-    if (x0 != XF_ONE || snd.src_g != XF_ONE)     /* crossfading: a ramp over the block */
-        for (i = 0; i < n; i++) {
-            int32_t g = x0 + ((snd.src_g - x0) * (int32_t)i >> 5);   /* (CTL = 32) */
-            l[i] = (int32_t)((int64_t)l[i] * g >> 15);
-            r[i] = (int32_t)((int64_t)r[i] * g >> 15);
-        }
+    if (x0 != XF_ONE || snd.src_g != XF_ONE)     /* crossfading (rare: 128 blocks a switch) */
+        snd_xfade(l, r, n, x0, snd.src_g);
     if (set.lfo_rate && set.lfo_rate <= BEAT_MAX) {
         int32_t a[3];
         snd_lfo_coef(a, n);
