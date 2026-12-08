@@ -101,7 +101,8 @@ def generate():
     cmds = [[tools / "gen_aa_font.py", GEN / "ui_fonts.h", "--preset", "inter-tight"],
             [tools / "gen_aa_keycaps.py", GEN / "ui_keycaps.h"],
             [tools / "gen_ui_palettes.py", GEN / "ui_palettes.h"],
-            [tools / "gen_thirteen.py", GEN / "thirteen_data.h"]]   # Thirteen: waves, 13EDO steps, filter, fades
+            [tools / "gen_thirteen.py", GEN / "thirteen_data.h"],   # Thirteen: waves, 13EDO steps, filter, fades
+            [tools / "gen_sample.py", SRC / "samples", GEN / "sample_data.h"]]   # the sampler's sounds (samples/)
     procs = [subprocess.Popen([sys.executable, *map(str, c)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               text=True) for c in cmds]
     failed = []

@@ -27,7 +27,9 @@ square) for all voices, a shared low-pass, a plate reverb, long fades.
 | PLAY | Starts / stops the random player; LED lit while it runs |
 | EDIT | The player's pages, in turn: page 1 (KNOB 1 EVERY: 1, 2, 3, 5, 8, 10, 15, 20, 30, 45 s, 1, 1.5, 2, 3, 4, 5 min; KNOB 2 LENGTH: 2, 3, 5, 8, 10, 15, 20, 30, 45 s, 1, 1.5, 2, 3, 4, 5, 7.5, 10 min; KNOB 3 MAX: 1..27 notes; KNOB 4 INTERVAL: ALL, 2..13 steps, shown in steps and cents), page 2 (KNOB 1 LOW, KNOB 2 HIGH: -39..+39 13EDO steps around C4, 1 a detent, shown with their frequencies; KNOB 3 FROM: LOW-HIGH or THE KEYS; KNOB 4 KEYS AT: FOLLOW, OCT -2..+2), then the wave mix. Turning LOW or HIGH, or opening page 2, flashes both their keys once, 0.3 s (FROM LOW-HIGH only, keys on view at the current OCT); a bound off the keys puts "LOW: ON THE KEYS AT OCT -2" (the nearest OCT that shows it) in the status strip. FROM THE KEYS greys LOW and HIGH, FROM LOW-HIGH greys KEYS AT. LED lit on both pages |
 | ARP | Toggles the pulse's page: KNOB 1 SPEED (OFF, every 0.5, 0.75, 1, 1.5, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 30, 45, 60 s), KNOB 2 LENGTH (10..100 %, 5 a detent), KNOB 3 FADE (0.05, 0.1, 0.2, 0.3, 0.5, 0.75, 1, 1.5, 2 s), KNOB 4 NOTE (-39..+39 13EDO steps around C4: the lowest to the highest step, 32.7 .. 2093 Hz). LED lit on the page and while the pulse runs |
-| SEL (B_SCL), GLO, SEQ, REC | Unused |
+| SEL (B_SCL) | Toggles the WAVE page (SEL LED lit), from v1.6: KNOB 1 START, KNOB 2 END (of the chosen sound, each its own; END below START: the same part, at least 256 samples, 23 ms; 1/120 of the view a detent, at least a sample), KNOB 3 ZOOM (1, 2, 4 .. 256x: the view the sound's length / 2^ZOOM, at least 240 samples, centred on the marker turned last, kept inside the sound; not stored), KNOB 4 SOURCE (SYNTH, then the sounds by name). With SYNTH: START, END, ZOOM greyed and unused, the page shows one cycle of the wave mix (mip 0 of the table the voices read, refreshed 8 times a second) |
+| With a sound (v1.6) | The main page's KNOB 1..4: SIZE (10, 20, 30, 50, 75, 100, 150, 200, 300, 400, 500, 750, 1000 ms), DENSITY (1..48), JITTER (0..100 %, 2 a detent), SPREAD (0..100 %, 5). ALGORITHM: SCAN (FROZEN, 1, 2, 3, 5, 7, 10, 15, 20, 30, 50, 75, 100, 150, 200 % of real time; BEAT kept). ENV's page: REVERSE (0..100 %, 5), DETUNE (0..100 cents, 2), KNOB 3 unused, SHAPE (SOFT, FLAT, PERC, SWELL); the ENV LED lights only on its page. The synth's settings are kept |
+| GLO, SEQ, REC | Unused |
 | OCT− + OCT+ held 5 s | Reserved by the platform (boot mode, recovery) |
 
 ## The screen
@@ -72,6 +74,35 @@ square) for all voices, a shared low-pass, a plate reverb, long fades.
 - Level: 0.2 of full scale a voice at full level, then the MASTER pot, then a soft limiter (straight to half scale,
   a tanh knee above, never full scale).
 
+## The sampler (v1.6)
+
+From Granulist (hansteg/granulist, v1.2), merged: one source at a time, SYNTH or a sound.
+
+- The sounds: `tools/gen_sample.py SAMPLES_DIR OUT.h` (run by the build) takes every `.wav`, `.aif`, `.aiff`, `.aifc`
+  in `samples/`, in order of name, at most 16: WAV PCM 8/16/24/32-bit, float 32/64, EXTENSIBLE; AIFF PCM, AIFF-C
+  NONE/twos/sowt/fl32/fl64; mixed to mono, DC removed (the mean, then 5 Hz), resampled to 11025 Hz (windowed sinc),
+  normalised to 0.98, μ-law (μ = 255), shorter than 512 samples padded. All in SMP[], at most 420000 bytes (38.1 s)
+  together; a file that does not fit is cut, the ones after it left out (said in the build's output). Per sound
+  SMP_OFF, SMP_LEN, SMP_NAME (12 characters), SMP_SRC_MS, SMP_OVER (1024 peak bins for the waveform). Now:
+  DX100_Deep2.aif (2.3 s), DX100_Gurgel1.aif (3.6 s), DX100_Hoelle.aif (8.6 s). The host test uses tests/samples/
+  (an older DX100_Deep2.aif, 9.3 s, and inside.wav, 34.5 s, cut to 28.8 s: the limit), its header made by
+  tests/run_tests.sh.
+- A source change (set.source): the one sounding fades out over 64 blocks (46 ms), the grains of a sound end, the new
+  source fades in over 64 blocks. The voices and their envelopes run on throughout.
+- With a sound, the voices sound nothing themselves: up to 48 grains (NG), each a stretch of SMP[] read at the
+  pitch of a sounding voice (or the pulse's voice) picked at random: C4 = 1024 (Q12, 11025 / 44100 of a sample a
+  sample) × 2^(step/13) (STEP_RATIO) ± a random DETUNE; level its envelope squared × 1/sqrt(DENSITY); backwards with
+  probability REVERSE; starting at the reading position ± a random JITTER % of half START..END (wrapped inside); pan
+  a random place within SPREAD of the middle; a window over SIZE (SHAPE when it begins, 257-entry tables WIN:
+  SOFT Hann, FLAT a raised cosine over the first and last 15 %, PERC up in 4 % then (1 - u)^2, SWELL PERC
+  backwards). Reads interpolate two decoded μ-law samples. A grain's whole travel is checked against its sound's
+  bounds before it starts: never a read into the next sound (tested at both ends of each, under ASan).
+- New grains: one every SIZE / DENSITY output samples, at most 4 a block, while fewer than the cap sound. The reading
+  position moves SCAN % of real time, wrapping from END to START.
+- Load: above 80 % a sound sheds grains first (the cap down 4, not below 4, "CPU FULL: FEWER GRAINS"; back one
+  every 2 s), then drones as with the synth.
+- Then the filter, the reverb, MASTER and the limiter, as for the synth.
+
 ## The random player
 
 In the main loop (player.c). PLAY starts it, with its first note at once. Then every EVERY × a random 0.5..1.5 it may
@@ -105,8 +136,11 @@ sine). Record version 5 (v0.6..v0.7) held the overtones (since removed: their 16
 ignored). From v0.8 (record version 6) the player's four settings (defaults: every 15 s, 30 s long, 4 notes, 13 keys). From v1.0 (record version 7) the pulse's four settings (defaults: OFF, 50 %, 0.5 s, C4). From v1.2 (record version 8) the player's LOW
 and HIGH (defaults: -6, +6); a record of version 6 or 7 has them made from its RANGE (the same keys around the
 middle, at OCT 0), which is kept but no longer used. From v1.3 (record version 9) FROM (default LOW-HIGH); from v1.4 (record
-version 10) KEYS AT (default FOLLOW); from v1.5 (record version 11) INTERVAL (default ALL). Latched drones are
-not stored.
+version 10) KEYS AT (default FOLLOW); from v1.5 (record version 11) INTERVAL (default ALL). From v1.6 (record
+version 12) the sampler: SOURCE (default SYNTH, so a v1.5 unit sounds as before), SIZE, DENSITY, SCAN, JITTER,
+SPREAD, REVERSE, DETUNE, SHAPE (defaults 100 ms, 4, 5 %, 10 %, 50 %, 0, 0, SOFT) and START, END of 16 sounds in
+samples (defaults: each whole). Sounds are kept by their place in name order: a file added before another moves its
+START, END to a neighbour. Latched drones are not stored.
 
 ## MIDI
 
@@ -134,4 +168,6 @@ None in v0.1: MIDI in is read and dropped, nothing is sent.
 12. v1.3: LOW's and HIGH's keys blink, the OCT hint; FROM (LOW-HIGH or THE KEYS).
 13. v1.4: LOW and HIGH flash once; KEYS AT (FOLLOW, OCT -2..+2) for FROM THE KEYS.
 14. v1.5: the player's INTERVAL (ALL, 2..13 steps, anchored at C4).
+15. v1.6: the sampler from Granulist: SOURCE on the WAVE page (SEL), up to 16 built-in sounds (WAV, AIFF), grains
+    (48, four shapes) pitched by the latched keys and the pulse; the main, ALGO and ENV controls follow the source.
 15. Hardware check: levels, the CPU load with every key latched and the filter on, the feel of the encoders.

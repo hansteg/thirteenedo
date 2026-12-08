@@ -1,11 +1,13 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 Hans Tammen */
 /* Thirteen's settings (docs/SPEC.md "What is stored"): the wave mix, the fade time, the beating, the filter, the
- * octave and the reverb, one record in store slot SET_SLOT. The generated tables (tools/gen_thirteen.py: the band-limited waves, the
+ * octave, the reverb, the LFOs, the player, the pulse and the sampler, one record in store slot SET_SLOT. The generated tables (tools/gen_thirteen.py: the band-limited waves, the
  * 13EDO steps, the filter's coefficients, the fade times, the circle) come in here too, for everything below. */
 #include "thirteen_data.h"
+#include "sample_data.h"             /* the sampler's sounds (tools/gen_sample.py from samples/) */
 
 enum { W_SINE, W_TRI, W_SAW, W_SQUARE, NWAVES };
+#define SND_MAX 16u              /* sounds the settings keep START and END for (tools/gen_sample.py SND_MAX) */
 
 /* the stored record: append-only (new fields at the end; a shorter record leaves them at their defaults) */
 typedef struct {
@@ -49,12 +51,23 @@ typedef struct {
     uint8_t pl_win;              /* FROM THE KEYS: 0 the keys at the current OCT (FOLLOW), 1..5 at OCT -2..+2 */
     /* SET_VER 11 (v1.5) */
     uint8_t pl_int;              /* INTERVAL: 1 every step (ALL), 2..PL_INT_MAX: only steps a multiple of it from C4 */
+    /* SET_VER 12 (v1.6): the sampler (docs/SPEC.md "The sampler") */
+    uint8_t source;              /* SRC_SYNTH (the oscillators), or 1 + a sound (KNOB 4 on the WAVE page) */
+    uint8_t g_size;              /* an index into G_SIZE_MS: a grain's length */
+    uint8_t g_dens;              /* 1..G_DENS_MAX: grains overlapping */
+    uint8_t g_scan;              /* an index into G_SCAN_PCT: the reading position's speed (0 = FROZEN) */
+    uint8_t g_jitter;            /* 0..100 %: a grain's start scattered around the reading position */
+    uint8_t g_spread;            /* 0..100 %: the stereo scatter */
+    uint8_t g_rev;               /* 0..100 %: the share of grains played backwards */
+    uint8_t g_detune;            /* 0..G_DETUNE_MAX cents: a grain's random pitch scatter */
+    uint8_t g_shape;             /* the grain window: G_SHAPE_NAME */
+    uint32_t p_start[SND_MAX], p_end[SND_MAX];   /* START, END of each sound, in its samples (SMP_RATE) */
 } settings_t;
 
-#define SET_VER 11u              /* 1: v0.1..v0.2 (no reverb), 2: v0.3 (no LFO, BEAT in 0.05 Hz steps), 3: v0.4,
+#define SET_VER 12u              /* 1: v0.1..v0.2 (no reverb), 2: v0.3 (no LFO, BEAT in 0.05 Hz steps), 3: v0.4,
                                   * 4: v0.5, 5: v0.6..v0.7 (overtones, now reserved), 6: v0.8..v0.9 (no pulse),
                                   * 7: v1.0..v1.1 (the player's RANGE, no LOW / HIGH), 8: v1.2 (no FROM),
-                                  * 9: v1.3 (no KEYS AT), 10: v1.4 (no INTERVAL) */
+                                  * 9: v1.3 (no KEYS AT), 10: v1.4 (no INTERVAL), 11: v1.5 (no sampler) */
 #define SET_SLOT 34u             /* clear of Solinaesque (0..32) and Looching 2026 (35) on a shared unit */
 #define MIX_MAX 100
 #define BEAT_MAX (RATE_N - 1u)
@@ -64,6 +77,14 @@ typedef struct {
 #define RV_PRE_MAX 250
 #define RV_PRE_STEP 5            /* ms a detent */
 enum { LFO_SINE, LFO_TRI, LFO_RANDOM, NSHAPES };
+#define SRC_SYNTH 0u             /* set.source: the oscillators; 1..SMP_SOUNDS: a sound */
+#define G_DENS_MAX 48            /* (NG in sound.c) */
+#define G_DETUNE_MAX 100
+static const uint16_t G_SIZE_MS[] = {10, 20, 30, 50, 75, 100, 150, 200, 300, 400, 500, 750, 1000};
+static const uint16_t G_SCAN_PCT[] = {0, 1, 2, 3, 5, 7, 10, 15, 20, 30, 50, 75, 100, 150, 200};   /* % of real time */
+#define G_SIZE_N (sizeof G_SIZE_MS / sizeof G_SIZE_MS[0])
+#define G_SCAN_N (sizeof G_SCAN_PCT / sizeof G_SCAN_PCT[0])
+static const char *const G_SHAPE_NAME[WIN_SHAPES] = {"SOFT", "FLAT", "PERC", "SWELL"};   /* gen_thirteen.py WIN */
 
 static settings_t set;
 
@@ -149,6 +170,19 @@ static void set_defaults(void)                   /* a pure sine drone, 4 s fades
     set.pl_from = PL_FROM_BOUNDS;
     set.pl_win = 0;                              /* FOLLOW */
     set.pl_int = 1;                              /* ALL */
+    set.source = SRC_SYNTH;                      /* the sampler: off until a sound is chosen */
+    set.g_size = 5;                              /* 100 ms */
+    set.g_dens = 4;
+    set.g_scan = 4;                              /* 5 % */
+    set.g_jitter = 10;
+    set.g_spread = 50;
+    set.g_rev = 0;
+    set.g_detune = 0;
+    set.g_shape = 0;                             /* SOFT */
+    memset(set.p_start, 0, sizeof set.p_start);
+    memset(set.p_end, 0, sizeof set.p_end);
+    for (uint32_t k = 0; k < SMP_SOUNDS && k < SND_MAX; k++)
+        set.p_end[k] = SMP_LEN[k];               /* each sound whole */
 }
 
 static void set_clamp(void)                      /* never trust what was stored (another version, a damaged copy) */
@@ -217,7 +251,35 @@ static void set_clamp(void)                      /* never trust what was stored 
         set.pl_win = 0;
     if (set.pl_int < 1 || set.pl_int > PL_INT_MAX)
         set.pl_int = 1;
+    if (set.source > SMP_SOUNDS || set.source > SND_MAX)   /* (the files in samples/ may have changed since) */
+        set.source = SRC_SYNTH;
+    if (set.g_size >= G_SIZE_N)
+        set.g_size = 5;
+    if (set.g_dens < 1 || set.g_dens > G_DENS_MAX)
+        set.g_dens = 4;
+    if (set.g_scan >= G_SCAN_N)
+        set.g_scan = 4;
+    if (set.g_jitter > 100)
+        set.g_jitter = 10;
+    if (set.g_spread > 100)
+        set.g_spread = 50;
+    if (set.g_rev > 100)
+        set.g_rev = 0;
+    if (set.g_detune > G_DETUNE_MAX)
+        set.g_detune = 0;
+    if (set.g_shape >= WIN_SHAPES)
+        set.g_shape = 0;
+    for (uint32_t k = 0; k < SND_MAX; k++) {
+        uint32_t len = k < SMP_SOUNDS ? SMP_LEN[k] : 0u;
+        if (set.p_start[k] > len)
+            set.p_start[k] = 0;
+        if (set.p_end[k] > len)
+            set.p_end[k] = len;
+    }
 }
+
+static int src_synth(void) { return set.source == SRC_SYNTH || set.source > SMP_SOUNDS; }
+static uint32_t snd_cur(void) { return src_synth() ? 0u : set.source - 1u; }   /* the sound chosen (0: none) */
 
 static void data_load(void)                      /* defaults, then the record over them */
 {
@@ -287,6 +349,34 @@ static void fmt_filter(char *b, uint32_t i)      /* "OPEN", "850 Hz", "2.4 kHz" 
         fmt_dec(b, (int32_t)((hz + 50u) / 100u), 1);
         str_cpy(b + str_len(b), " kHz", 5);
     }
+}
+
+static void fmt_pos(char *b, uint32_t smp, int fine)   /* a place in a sound, in samples: "12.4 s", fine "12.345 s" */
+{
+    uint32_t ms = (uint32_t)((uint64_t)smp * 1000u / SMP_RATE), n;
+    if (!fine) {
+        fmt_dec(b, (int32_t)(ms / 100u), 1);
+        str_cpy(b + str_len(b), " s", 3);
+        return;
+    }
+    fmt_int(b, (int32_t)(ms / 1000u));           /* (fmt_fix knows two decimals at most) */
+    n = str_len(b);
+    b[n] = '.';
+    b[n + 1] = (char)('0' + ms / 100u % 10u);
+    b[n + 2] = (char)('0' + ms / 10u % 10u);
+    b[n + 3] = (char)('0' + ms % 10u);
+    str_cpy(b + n + 4, " s", 3);
+}
+
+static void fmt_scan(char *b, uint32_t i)        /* "FROZEN", "5 %" */
+{
+    uint32_t pct = G_SCAN_PCT[i < G_SCAN_N ? i : 0u];
+    if (!pct) {
+        str_cpy(b, "FROZEN", 7);
+        return;
+    }
+    fmt_int(b, (int32_t)pct);
+    str_cpy(b + str_len(b), " %", 3);
 }
 
 static void fmt_chz(char *b, uint32_t chz)       /* centi-Hz -> "261.6 Hz" */

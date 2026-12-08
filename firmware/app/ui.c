@@ -13,10 +13,13 @@
 #define C_FADE RGB(140, 92, 28)
 
 enum { A_BAND, A_CIRCLE, A_PARAMS, A_MIX, A_STATUS, NAREAS };
-enum { PG_WAVES, PG_FX, PG_LFO, PG_ENV, PG_SEQ, PG_SEL, PG_SEQ2, NPAGES };   /* (PG_SEQ2: the player's LOW, HIGH:
+enum { PG_WAVES, PG_FX, PG_LFO, PG_ENV, PG_SEQ, PG_SEL, PG_SEQ2, PG_WAVE, PG_GMAIN, PG_GRAIN, NPAGES };   /* (PG_SEQ2: the player's LOW, HIGH:
                                                  * EDIT pressed again) */   /* what KNOB 1..4 set and the lower area
                                                  * shows; ENV: the four waves' LFO rates (sines), SEQ: the random
-                                                 * player (on EDIT), SEL: the pulse (on ARP) */
+                                                 * player (on EDIT), SEL: the pulse (on ARP), WAVE: START, END,
+                                                 * ZOOM, SOURCE (on SEL); with a sound for SOURCE, WAVES and ENV
+                                                 * show GMAIN (SIZE, DENSITY, JITTER, SPREAD) and GRAIN (REVERSE,
+                                                 * DETUNE, SHAPE): pg() */
 
 #define BAND_H 18
 #define TOP_Y 22                 /* the circle (left) and the three values (right): 22..142 */
@@ -24,6 +27,11 @@ enum { PG_WAVES, PG_FX, PG_LFO, PG_ENV, PG_SEQ, PG_SEL, PG_SEQ2, NPAGES };   /* 
 #define MIX_Y 146                /* the wave mix: 146..218 */
 #define MIX_H 72
 #define STATUS_Y 222
+#define WAVE_H 98                /* the WAVE page: the waveform 22..120, then the reading position and the view's ends */
+#define WAVE_W 240               /* columns */
+#define WAVE_MID 58              /* its middle line, in the waveform's own y */
+#define WAVE_AMP 38              /* the largest peak, pixels either side */
+#define ZOOM_MAX 8               /* 1x .. 256x */
 #define HOLD_MS 500u             /* SAVE held: the defaults */
 #define MSG_MS 1500u
 #define MIX_STEP 2               /* % a detent */
@@ -44,14 +52,31 @@ static struct {
     uint8_t touched;             /* a key was played since boot */
     uint32_t frames;
     int32_t master_q8;
-    uint32_t steals_seen, sheds_seen;
+    uint32_t steals_seen, sheds_seen, gsheds_seen;
     uint32_t cpu_peak, cpu_shown;  /* the load, % (the highest since cpu_at; what the band shows) */
     uint32_t cpu_at, shed_at;
     uint32_t sig[NAREAS];
     uint32_t msg_gen;            /* counts the messages: one text in msg_buf can change (the status strip's signature) */
     char msg_buf[40];
     uint32_t bounds_until;       /* LOW's and HIGH's keys lit until then (a bound turned, page 2 opened) */
+    uint32_t head_shown;         /* the reading position the WAVE page shows, in the sound's samples */
+    uint32_t mix_shown;          /* the wave mix the WAVE page shows (SYNTH), a hash of the levels, every 8 frames */
+    uint8_t zoom;                /* the WAVE page: 0..ZOOM_MAX, the view 2^zoom times narrower than the sound */
+    uint8_t focus;               /* the marker the view centres on: 0 START, 1 END (the last turned) */
+    uint32_t col_key;            /* what col[] was computed for (the sound, the view): it is computed again only then */
+    uint8_t col[WAVE_W];         /* the waveform's columns: the peak in each, 0..255 */
 } ui = {.master_q8 = 256};
+
+/* the page the knobs and the lower area follow: the one shown, except that with a sound for SOURCE the main page
+ * (WAVES) is the grains' (GMAIN) and ENV's is GRAIN */
+static uint32_t pg(void)
+{
+    if (!src_synth() && ui.page == PG_WAVES)
+        return PG_GMAIN;
+    if (!src_synth() && ui.page == PG_ENV)
+        return PG_GRAIN;
+    return ui.page;
+}
 
 static void msg(const char *s)
 {
@@ -113,11 +138,18 @@ static void draw_band(void)                      /* the name, the octave and the
     cv_blit(0, 0);
 }
 
+static void draw_wave(void);
+static void draw_wstrip(void);
+
 static void draw_circle(void)                    /* x 0..120: the 13 steps, step 0 (C) at the top, clockwise */
 {
     char b[16];
     uint32_t i, held = held_mask(), fading = fading_mask();
     const int32_t cx = 60, cy = 60;
+    if (ui.page == PG_WAVE) {                    /* the WAVE page: the waveform over the whole width instead */
+        draw_wave();
+        return;
+    }
     cv_begin(120, TOP_H, C_BG);
     for (i = 0; i < 13u; i++) {
         int32_t x = cx + DOT_X[i] - 6, y = cy + DOT_Y[i] - 6;
@@ -141,6 +173,148 @@ static void draw_circle(void)                    /* x 0..120: the 13 steps, step
     cv_blit(0, TOP_Y);
 }
 
+/* ------------------------------------------------------------ WAVE page --- */
+static void wave_view(uint32_t *vs, uint32_t *span)   /* the samples shown: *vs .. *vs + *span of the chosen sound */
+{
+    uint32_t k = snd_cur(), len = SMP_LEN[k], c = ui.focus ? set.p_end[k] : set.p_start[k];
+    uint32_t w = len >> ui.zoom;
+    if (w < WAVE_W)
+        w = len < WAVE_W ? len : WAVE_W;
+    if (c > len)
+        c = len;
+    *span = w;
+    *vs = c < w / 2u ? 0u : c - w / 2u > len - w ? len - w : c - w / 2u;   /* around the marker, inside the sound */
+}
+
+/* each column's peak: from the overview (SMP_OVER, 1024 bins a sound) while a column spans two bins or more, else
+ * from the sound itself, at most ~32 reads a column (a stride): ~8000 reads, only when the view has changed */
+static void wave_cols(void)
+{
+    uint32_t k = snd_cur(), len = SMP_LEN[k], vs, span, c, key;
+    wave_view(&vs, &span);
+    key = fnv(fnv(fnv(2166136261u, k), vs), span);
+    if (key == ui.col_key)
+        return;
+    ui.col_key = key;
+    for (c = 0; c < WAVE_W; c++) {
+        uint32_t a = vs + (uint32_t)((uint64_t)span * c / WAVE_W), b = vs + (uint32_t)((uint64_t)span * (c + 1u) / WAVE_W);
+        uint32_t pk = 0, i;
+        if (b <= a)
+            b = a + 1u;
+        if ((uint64_t)(b - a) * SMP_OVER_N >= 2u * (uint64_t)len) {
+            uint32_t i0 = (uint32_t)((uint64_t)a * SMP_OVER_N / len), i1 = (uint32_t)((uint64_t)b * SMP_OVER_N / len);
+            for (i = i0; i < i1 && i < SMP_OVER_N; i++)
+                pk = SMP_OVER[k][i] > pk ? SMP_OVER[k][i] : pk;
+        } else {
+            uint32_t st = (b - a) / 32u + 1u;
+            for (i = a; i < b && i < len; i += st) {
+                int32_t v = MULAW[SMP[SMP_OFF[k] + i] + 128];
+                v = v < 0 ? -v : v;
+                pk = (uint32_t)v > pk ? (uint32_t)v : pk;
+            }
+            pk = pk * 255u / 32767u;
+        }
+        ui.col[c] = (uint8_t)pk;
+    }
+}
+
+static int32_t wave_x(uint32_t smp, uint32_t vs, uint32_t span)   /* a place's column (< 0, >= WAVE_W: off the view) */
+{
+    uint64_t x;
+    if (smp < vs)                                /* (unsigned: the firmware's libc has no signed 64-bit divide) */
+        return -1;
+    x = (uint64_t)(smp - vs) * WAVE_W / span;
+    return x > 2u * WAVE_W ? 2 * WAVE_W : (int32_t)x;
+}
+
+static void draw_wave_synth(void)                /* SYNTH: one cycle of the wave mix (the table the voices read) */
+{
+    uint32_t c;
+    int32_t y0 = 0;
+    cv_begin(WAVE_W, WAVE_H, C_BG);
+    cv_text_on(6, 2, &AF_S, "SYNTH", C_TEXT, C_BG);
+    cv_text_r(234, 2, &AF_S, "THE WAVE MIX, ONE CYCLE", C_MID, C_BG);
+    cv_rect(0, WAVE_MID, WAVE_W, 1, C_SURF);
+    for (c = 0; c < WAVE_W; c++) {               /* a line: from the last column's point to this one's */
+        int32_t y = WAVE_MID - (int32_t)snd_comb[snd.cur][0][c * WT_N / WAVE_W] * WAVE_AMP / 32767;
+        int32_t a = c ? (y < y0 ? y : y0) : y, h = c ? (y < y0 ? y0 - y : y - y0) : 0;
+        cv_rect((int32_t)c, a, 1, h + 1, C_ACC);
+        y0 = y;
+    }
+    cv_blit(0, TOP_Y);
+}
+
+static void draw_wave(void)                      /* the waveform: the sound's name, the zoom, START..END lit */
+{
+    char b[24];
+    uint32_t k = snd_cur(), vs, span, c, a = set.p_start[k], e = set.p_end[k];
+    int32_t xs, xe, m;
+    if (src_synth()) {
+        draw_wave_synth();
+        return;
+    }
+    wave_cols();
+    wave_view(&vs, &span);
+    if (a > e) {
+        uint32_t t = a;
+        a = e;
+        e = t;
+    }
+    xs = wave_x(a, vs, span);
+    xe = wave_x(e, vs, span);
+    cv_begin(WAVE_W, WAVE_H, C_BG);
+    str_cpy(b, SMP_NAME[k], sizeof b);
+    str_cpy(b + str_len(b), "   ", 4);
+    fmt_int(b + str_len(b), (int32_t)k + 1);
+    str_cpy(b + str_len(b), "/", 2);
+    fmt_int(b + str_len(b), (int32_t)SMP_SOUNDS);   /* "n/m": the sounds (SOURCE: SYNTH, then these) */
+    cv_text_on(6, 2, &AF_S, b, C_TEXT, C_BG);
+    str_cpy(b, "ZOOM ", 6);
+    fmt_int(b + 5, 1 << ui.zoom);
+    str_cpy(b + str_len(b), "x", 2);
+    cv_text_r(234, 2, &AF_S, b, ui.zoom ? C_ACC : C_MID, C_BG);
+    cv_rect(0, WAVE_MID, WAVE_W, 1, C_SURF);
+    for (c = 0; c < WAVE_W; c++) {
+        int32_t h = (int32_t)ui.col[c] * WAVE_AMP / 255;
+        cv_rect((int32_t)c, WAVE_MID - h, 1, 2 * h + 1, (int32_t)c >= xs && (int32_t)c <= xe ? C_ACC : C_DIM);
+    }
+    for (m = 0; m < 2; m++) {                    /* START, END: a line and its letter; the one turned last brighter */
+        int32_t x = m ? wave_x(set.p_end[k], vs, span) : wave_x(set.p_start[k], vs, span);
+        uint16_t col = ui.focus == m ? C_TEXT : C_MID;
+        if (x < 0 || x > WAVE_W)
+            continue;
+        if (x > WAVE_W - 2)
+            x = WAVE_W - 2;
+        cv_rect(x, WAVE_MID - WAVE_AMP - 2, 2, 2 * WAVE_AMP + 5, col);
+        cv_text_on(m ? (x - 9 < 0 ? 0 : x - 9) : (x + 3 > WAVE_W - 8 ? WAVE_W - 8 : x + 3), WAVE_H - 14, &AF_S,
+                   m ? "E" : "S", col, C_BG);
+    }
+    cv_blit(0, TOP_Y);
+}
+
+static void draw_wstrip(void)                    /* below the waveform: the reading position, the view's two ends */
+{
+    char b[16];
+    uint32_t vs, span;
+    int32_t x;
+    cv_begin(WAVE_W, TOP_H - WAVE_H, C_BG);
+    if (src_synth()) {
+        cv_text_on(6, 8, &AF_S, "KNOB 4: A SOUND INSTEAD", C_DIM, C_BG);
+        cv_blit(0, TOP_Y + WAVE_H);
+        return;
+    }
+    wave_view(&vs, &span);
+    cv_rect(0, 3, WAVE_W, 1, C_DIM);
+    x = wave_x(ui.head_shown, vs, span);
+    if (x >= 0 && x < WAVE_W)
+        cv_rect(x - 1 < 0 ? 0 : x - 1, 0, 3, 7, C_TEXT);
+    fmt_pos(b, vs, ui.zoom >= 3u);
+    cv_text_on(6, 8, &AF_S, b, C_MID, C_BG);
+    fmt_pos(b, vs + span, ui.zoom >= 3u);
+    cv_text_r(234, 8, &AF_S, b, C_MID, C_BG);
+    cv_blit(0, TOP_Y + WAVE_H);
+}
+
 static void param_row(int32_t y, const char *enc, const char *val)
 {
     cv_text_on(6, y, &AF_S, enc, C_MID, C_BG);
@@ -150,11 +324,20 @@ static void param_row(int32_t y, const char *enc, const char *val)
 static void draw_params(void)                    /* x 120..240: fade, beating, filter, each with its encoder */
 {
     char b[16];
+    if (ui.page == PG_WAVE) {
+        draw_wstrip();
+        return;
+    }
     cv_begin(120, TOP_H, C_BG);
     fmt_fade(b, set.fade);
     param_row(4, "FADE  (SELECT)", b);
-    fmt_beat(b, set.beat);
-    param_row(42, "BEAT  (ALGO)", b);
+    if (src_synth()) {
+        fmt_beat(b, set.beat);
+        param_row(42, "BEAT  (ALGO)", b);
+    } else {                                     /* a sound: ALGO is SCAN */
+        fmt_scan(b, set.g_scan);
+        param_row(42, "SCAN  (ALGO)", b);
+    }
     if (set.lfo_rate)                            /* the LFO sweeps it: PRESETS' cutoff waits */
         str_cpy(b, "LFO", 4);
     else
@@ -169,7 +352,10 @@ static const char *const KNOB_NAME[NPAGES][4] = {{"SINE", "TRI", "SAW", "SQUARE"
                                                 {"SINE LFO", "TRI LFO", "SAW LFO", "SQR LFO"},
                                                 {"EVERY", "LENGTH", "MAX", "INTERVAL"},
                                                 {"SPEED", "LENGTH", "FADE", "NOTE"},
-                                                {"LOW", "HIGH", "FROM", "KEYS AT"}};   /* "": a knob the page does not use */
+                                                {"LOW", "HIGH", "FROM", "KEYS AT"},
+                                                {"START", "END", "ZOOM", "SOURCE"},
+                                                {"SIZE", "DENSITY", "JITTER", "SPREAD"},
+                                                {"REVERSE", "DETUNE", "", "SHAPE"}};   /* "": a knob the page does not use */
 
 static int wlfo_on(uint32_t w) { return set.wlfo_rate[w] != 0u; }
 
@@ -187,20 +373,20 @@ static void fmt_cut(char *b, uint32_t i)         /* a cutoff on the PRESETS scal
 
 static uint32_t knob_val(uint32_t k, uint32_t *max)   /* KNOB k's value on the page shown, and its range */
 {
-    if (ui.page == PG_FX) {
+    if (pg() == PG_FX) {
         *max = k == 3u ? RV_PRE_MAX : 100u;
         return k == 0u ? set.rv_level : k == 1u ? set.rv_decay : k == 2u ? set.rv_tone : set.rv_pre;
     }
-    if (ui.page == PG_LFO) {
+    if (pg() == PG_LFO) {
         *max = k == 0u ? BEAT_MAX : k == 3u ? NSHAPES - 1u : FILT_OPEN;
         return k == 0u ? set.lfo_rate : k == 1u ? set.lfo_lo : k == 2u ? set.lfo_hi : set.lfo_shape;
     }
-    if (ui.page == PG_SEL) {
+    if (pg() == PG_SEL) {
         *max = k == 0u ? PU_SPEED_N - 1u : k == 1u ? 100u : k == 2u ? PU_FADE_N - 1u : 2u * PU_NOTE_MAX;
         return k == 0u ? set.pu_speed : k == 1u ? set.pu_len : k == 2u ? set.pu_fade
                                                                        : (uint32_t)(set.pu_note + PU_NOTE_MAX);
     }
-    if (ui.page == PG_SEQ) {
+    if (pg() == PG_SEQ) {
         *max = k == 0u ? PL_EVERY_N - 1u : k == 1u ? PL_LENGTH_N - 1u : PL_KEYS;
         if (k == 3u) {
             *max = PL_INT_MAX - 1u;
@@ -208,7 +394,7 @@ static uint32_t knob_val(uint32_t k, uint32_t *max)   /* KNOB k's value on the p
         }
         return k == 0u ? set.pl_every : k == 1u ? set.pl_length : set.pl_max;
     }
-    if (ui.page == PG_SEQ2) {                    /* LOW, HIGH: a step, shown from STEP_LO */
+    if (pg() == PG_SEQ2) {                    /* LOW, HIGH: a step, shown from STEP_LO */
         *max = (uint32_t)(STEP_HI - STEP_LO);
         if (k == 2u) {
             *max = PL_FROM_N - 1u;
@@ -220,7 +406,24 @@ static uint32_t knob_val(uint32_t k, uint32_t *max)   /* KNOB k's value on the p
         }
         return k == 0u ? (uint32_t)(set.pl_lo - STEP_LO) : k == 1u ? (uint32_t)(set.pl_hi - STEP_LO) : 0u;
     }
-    if (ui.page == PG_ENV) {                     /* wave k's LFO rate */
+    if (pg() == PG_WAVE) {                       /* START, END (0.1 % of the sound, the bars), ZOOM, SOURCE */
+        if (k < 2u) {
+            uint32_t c = snd_cur();
+            *max = 1000u;
+            return src_synth() ? 0u : (uint32_t)((uint64_t)(k ? set.p_end[c] : set.p_start[c]) * 1000u / SMP_LEN[c]);
+        }
+        *max = k == 2u ? ZOOM_MAX : SMP_SOUNDS;
+        return k == 2u ? ui.zoom : set.source;
+    }
+    if (pg() == PG_GMAIN) {                      /* SIZE, DENSITY, JITTER, SPREAD */
+        *max = k == 0u ? G_SIZE_N - 1u : k == 1u ? G_DENS_MAX : 100u;
+        return k == 0u ? set.g_size : k == 1u ? set.g_dens : k == 2u ? set.g_jitter : set.g_spread;
+    }
+    if (pg() == PG_GRAIN) {                      /* REVERSE, DETUNE, (free), SHAPE */
+        *max = k == 0u ? 100u : k == 1u ? G_DETUNE_MAX : k == 3u ? WIN_SHAPES - 1u : 1u;
+        return k == 0u ? set.g_rev : k == 1u ? set.g_detune : k == 3u ? set.g_shape : 0u;
+    }
+    if (pg() == PG_ENV) {                     /* wave k's LFO rate */
         *max = BEAT_MAX;
         return set.wlfo_rate[k];
     }
@@ -228,7 +431,8 @@ static uint32_t knob_val(uint32_t k, uint32_t *max)   /* KNOB k's value on the p
     return set.mix[k];
 }
 
-static int is_shape(uint32_t k) { return ui.page == PG_LFO && k == 3u; }
+static int is_shape(uint32_t k) { return (pg() == PG_LFO || pg() == PG_GRAIN) && k == 3u; }
+static int32_t shapes_n(void) { return pg() == PG_GRAIN ? (int32_t)WIN_SHAPES : (int32_t)NSHAPES; }
 
 static void fmt_ms(char *b, uint32_t ms)         /* "0.50 s", "1.5 s", "45 s" */
 {
@@ -255,7 +459,43 @@ static void fmt_step(char *b, int32_t id)        /* "+5  341.6 Hz", "-13  130.8 
 
 static void knob_text(char *b, uint32_t k, uint32_t v)
 {
-    if (ui.page == PG_SEQ2) {
+    if (pg() == PG_WAVE) {                       /* "12.4 s" (zoomed in "12.345 s"), "8x", "SYNTH" or the sound */
+        if (k < 2u) {
+            uint32_t c = snd_cur();
+            if (src_synth())
+                str_cpy(b, "-", 2);
+            else
+                fmt_pos(b, k ? set.p_end[c] : set.p_start[c], ui.zoom >= 3u);
+        } else if (k == 2u) {
+            fmt_int(b, 1 << v);
+            str_cpy(b + str_len(b), "x", 2);
+        } else
+            str_cpy(b, v == SRC_SYNTH || v > SMP_SOUNDS ? "SYNTH" : SMP_NAME[v - 1u], 13);
+        return;
+    }
+    if (pg() == PG_GMAIN) {                      /* "100 ms", "x 4", "10 %" */
+        if (k == 0u) {
+            fmt_int(b, G_SIZE_MS[v < G_SIZE_N ? v : 0u]);
+            str_cpy(b + str_len(b), " ms", 4);
+        } else if (k == 1u) {
+            str_cpy(b, "x ", 3);
+            fmt_int(b + 2, (int32_t)v);
+        } else {
+            fmt_int(b, (int32_t)v);
+            str_cpy(b + str_len(b), " %", 3);
+        }
+        return;
+    }
+    if (pg() == PG_GRAIN) {                      /* "10 %", "25 c", "PERC" */
+        if (k == 3u)
+            str_cpy(b, G_SHAPE_NAME[v < WIN_SHAPES ? v : 0u], 8);
+        else {
+            fmt_int(b, (int32_t)v);
+            str_cpy(b + str_len(b), k == 1u ? " c" : " %", 3);
+        }
+        return;
+    }
+    if (pg() == PG_SEQ2) {
         if (k == 2u)
             str_cpy(b, v == PL_FROM_KEYS ? "THE KEYS" : "LOW-HIGH", 9);
         else if (k == 3u) {                      /* "FOLLOW", "OCT -2" .. "OCT +2" */
@@ -270,7 +510,7 @@ static void knob_text(char *b, uint32_t k, uint32_t v)
             fmt_step(b, (int32_t)v + STEP_LO);
         return;
     }
-    if (ui.page == PG_SEL) {
+    if (pg() == PG_SEL) {
         if (k == 0u) {
             if (!v || v >= PU_SPEED_N)
                 str_cpy(b, "OFF", 4);
@@ -287,7 +527,7 @@ static void knob_text(char *b, uint32_t k, uint32_t v)
             fmt_step(b, (int32_t)v - PU_NOTE_MAX);
         return;
     }
-    if (ui.page == PG_SEQ) {
+    if (pg() == PG_SEQ) {
         if (k == 0u)
             fmt_secs(b, PL_EVERY_S[v < PL_EVERY_N ? v : 0u]);
         else if (k == 1u)
@@ -305,15 +545,15 @@ static void knob_text(char *b, uint32_t k, uint32_t v)
         }
         return;
     }
-    if (ui.page == PG_ENV) {
+    if (pg() == PG_ENV) {
         fmt_beat(b, v);
         return;
     }
-    if (ui.page == PG_WAVES && wlfo_on(k)) {
+    if (pg() == PG_WAVES && wlfo_on(k)) {
         str_cpy(b, "LFO", 4);
         return;
     }
-    if (ui.page == PG_LFO) {
+    if (pg() == PG_LFO) {
         if (k == 0u)
             fmt_beat(b, v);
         else if (k == 3u)
@@ -323,7 +563,7 @@ static void knob_text(char *b, uint32_t k, uint32_t v)
         return;
     }
     fmt_int(b, (int32_t)v);
-    str_cpy(b + str_len(b), ui.page == PG_FX && k == 3u ? " ms" : " %", 4);
+    str_cpy(b + str_len(b), pg() == PG_FX && k == 3u ? " ms" : " %", 4);
 }
 
 static void draw_mix(void)                       /* KNOB 1..4: the four waves, the reverb (FX) or the LFO */
@@ -331,27 +571,28 @@ static void draw_mix(void)                       /* KNOB 1..4: the four waves, t
     char b[16];
     uint32_t k, v, max;
     cv_begin(240, MIX_H, C_BG);
-    cv_rect(6, 0, 228, 1, ui.page != PG_WAVES ? C_ACC : C_DIM);
+    cv_rect(6, 0, 228, 1, pg() != PG_WAVES ? C_ACC : C_DIM);
     for (k = 0; k < 4u; k++) {
-        int wide = ui.page == PG_ENV;            /* longer labels: a shorter bar */
+        int wide = pg() == PG_ENV;            /* longer labels: a shorter bar */
         int32_t y = 5 + (int32_t)k * 17, bx = wide ? 76 : 62,
-                bw = wide ? 98 : ui.page == PG_SEL || ui.page == PG_SEQ2 ? 72 : 112;
-        if (!KNOB_NAME[ui.page][k][0])           /* a knob this page does not use: an empty row */
+                bw = wide ? 98 : pg() == PG_SEL || pg() == PG_SEQ2 ? 72 : 112;
+        if (!KNOB_NAME[pg()][k][0])           /* a knob this page does not use: an empty row */
             continue;
-        int idle = ui.page == PG_SEQ2 && ((k < 2u && set.pl_from == PL_FROM_KEYS) ||
-                                          (k == 3u && set.pl_from == PL_FROM_BOUNDS));   /* unused just now: grey */
+        int idle = (pg() == PG_SEQ2 && ((k < 2u && set.pl_from == PL_FROM_KEYS) ||
+                                        (k == 3u && set.pl_from == PL_FROM_BOUNDS))) ||
+                   (pg() == PG_WAVE && k < 3u && src_synth());   /* unused just now: grey */
         v = knob_val(k, &max);
-        cv_text_on(6, y + 1, &AF_S, KNOB_NAME[ui.page][k], idle ? C_DIM : C_MID, C_BG);
+        cv_text_on(6, y + 1, &AF_S, KNOB_NAME[pg()][k], idle ? C_DIM : C_MID, C_BG);
         cv_rect(bx, y + 4, bw, 8, C_SURF);
-        if (ui.page == PG_SEQ2 && k == 2u)       /* FROM: its half of the bar */
+        if (pg() == PG_SEQ2 && k == 2u)       /* FROM: its half of the bar */
             cv_rect(bx + bw * (int32_t)v / 2, y + 4, bw / 2, 8, C_ACC);
-        else if (is_shape(k))                    /* the shape: its third of the bar */
-            cv_rect(bx + bw * (int32_t)v / 3, y + 4, bw / 3, 8, C_ACC);
+        else if (is_shape(k))                    /* a shape: its share of the bar */
+            cv_rect(bx + bw * (int32_t)v / shapes_n(), y + 4, bw / shapes_n(), 8, C_ACC);
         else if (idle)
             cv_rect(bx, y + 4, 1 + (bw - 1) * (int32_t)v / (int32_t)max, 8, C_DIM);
-        else if (ui.page == PG_WAVES && wlfo_on(k))   /* its LFO moves it over the whole bar */
+        else if (pg() == PG_WAVES && wlfo_on(k))   /* its LFO moves it over the whole bar */
             cv_rect(bx, y + 4, bw, 8, C_FADE);
-        else if (v)
+        else if (v || (pg() == PG_WAVE && k < 2u))
             cv_rect(bx, y + 4, 1 + (bw - 1) * (int32_t)v / (int32_t)max, 8, C_ACC);
         knob_text(b, k, v);
         cv_text_r(234, y + 1, &AF_S, b, idle ? C_DIM : C_TEXT, C_BG);
@@ -366,14 +607,16 @@ static void draw_status(void)
         cv_text_in(0, 2, 240, &AF_S, ui.msg, C_ACC, C_SURF);
     else
         cv_text_in(0, 2, 240, &AF_S,
-                   ui.page == PG_FX    ? "KNOBS: REVERB   FX: BACK TO WAVES"
+                   ui.page == PG_WAVE  ? (src_synth() ? "KNOB 4: SOURCE   SEL: BACK" : "START  END  ZOOM  SOURCE   SEL: BACK")
+                   : pg() == PG_GRAIN  ? "REVERSE  DETUNE  SHAPE   ENV: BACK"
+                   : ui.page == PG_FX    ? "KNOBS: REVERB   FX: BACK TO WAVES"
                    : ui.page == PG_LFO ? "KNOBS: FILTER LFO   LFO: BACK TO WAVES"
                    : ui.page == PG_ENV ? "KNOBS: THE WAVES' LFOS   ENV: BACK"
                    : ui.page == PG_SEL ? "KNOBS: THE PULSE   ARP: BACK"
                    : ui.page == PG_SEQ ? (pl.on ? "PLAYER ON   EDIT: LOW, HIGH" : "PLAY: START   EDIT: LOW, HIGH")
                    : ui.page == PG_SEQ2 ? (pl.on ? "PLAYER ON   PLAY: STOP   EDIT: BACK" : "PLAY: START   EDIT: BACK")
                    : pl.on             ? "PLAYER ON   PLAY: STOP   EDIT: ITS SETTINGS"
-                                       : "FX: REVERB   LFO: FILTER   EDIT: PLAYER",
+                                       : "SEL: WAVE, SOURCE   EDIT: PLAYER",
                    C_MID, C_SURF);
     cv_blit(0, STATUS_Y);
 }
@@ -388,18 +631,43 @@ static uint32_t sig_area(uint32_t a)
         h = fnv(h, ui.cpu_shown);
         break;
     case A_CIRCLE:
+        h = fnv(h, ui.page == PG_WAVE);
+        if (ui.page == PG_WAVE) {                /* the waveform: the source, the view, the markers / the mix */
+            uint32_t k = snd_cur(), vs, span;
+            h = fnv(fnv(h, set.source), src_synth() ? ui.mix_shown : 0u);
+            if (!src_synth()) {
+                wave_view(&vs, &span);
+                h = fnv(fnv(fnv(fnv(h, k), vs), span), ui.zoom);
+                h = fnv(fnv(fnv(h, set.p_start[k]), set.p_end[k]), ui.focus);
+            }
+            break;
+        }
         h = fnv(h, held_mask());
         h = fnv(h, fading_mask());
         h = fnv(h, ui.touched ? (uint32_t)(int32_t)ui.last_id + 1000u : 0u);
         break;
     case A_PARAMS:
+        h = fnv(h, ui.page == PG_WAVE);
+        if (ui.page == PG_WAVE) {                /* the strip: the reading position's column, the view's ends */
+            uint32_t vs, span;
+            h = fnv(h, set.source);
+            if (!src_synth()) {
+                wave_view(&vs, &span);
+                h = fnv(fnv(fnv(h, vs), span), (uint32_t)wave_x(ui.head_shown, vs, span));
+                h = fnv(h, ui.zoom >= 3u);
+            }
+            break;
+        }
         h = fnv(h, set.fade);
-        h = fnv(h, set.beat);
+        h = fnv(h, src_synth() ? set.beat : 1000u + set.g_scan);
         h = fnv(h, set.filter);
         h = fnv(h, set.lfo_rate != 0u);
         break;
     case A_MIX:
-        h = fnv(h, ui.page);
+        h = fnv(h, pg());
+        h = fnv(h, set.source);
+        if (!src_synth())                        /* (START, END finer than the bars' 0.1 %; the ms digits) */
+            h = fnv(fnv(fnv(h, set.p_start[snd_cur()]), set.p_end[snd_cur()]), ui.zoom >= 3u);
         for (w = 0; w < 4u; w++) {
             uint32_t max;
             h = fnv(h, knob_val(w, &max));
@@ -408,7 +676,8 @@ static uint32_t sig_area(uint32_t a)
         break;
     default:
         h = fnv(h, msg_on() ? (uint32_t)(uintptr_t)ui.msg + ui.msg_gen : 0u);
-        h = fnv(h, ui.page);
+        h = fnv(h, pg());
+        h = fnv(h, set.source);
         h = fnv(h, pl.on);
         break;
     }
@@ -465,14 +734,49 @@ static void ui_knobs(void)
     uint32_t k;
     if ((s = panel_enc(EN_SELECT)) != 0)
         set.fade = (uint8_t)clampi(set.fade + s, 0, FADE_N - 1);
-    if ((s = panel_enc(EN_ALGO)) != 0)
-        set.beat = (uint8_t)clampi(set.beat + s, 0, BEAT_MAX);
+    if ((s = panel_enc(EN_ALGO)) != 0) {         /* BEAT (the synth) or SCAN (a sound) */
+        if (src_synth())
+            set.beat = (uint8_t)clampi(set.beat + s, 0, BEAT_MAX);
+        else
+            set.g_scan = (uint8_t)clampi(set.g_scan + s, 0, (int32_t)G_SCAN_N - 1);
+    }
     if ((s = panel_enc(EN_PRESET)) != 0)
         set.filter = (uint8_t)clampi(set.filter + s, 0, FILT_OPEN);
     for (k = 0; k < 4u; k++) {
         if ((s = panel_enc(EN_K1 + k)) == 0)
             continue;
-        if (ui.page == PG_SEL) {
+        if (pg() == PG_WAVE) {                   /* START, END: 1/120 of the view a detent (finer as it zooms in);
+                                                  * ZOOM; SOURCE */
+            if (k < 2u && !src_synth()) {
+                uint32_t c = snd_cur(), len = SMP_LEN[c], vs, span, st;
+                uint32_t *p = k ? &set.p_end[c] : &set.p_start[c];
+                int64_t v;
+                wave_view(&vs, &span);
+                st = span / 120u;
+                v = (int64_t)*p + (int64_t)s * (st ? st : 1u);
+                *p = v < 0 ? 0u : v > (int64_t)len ? len : (uint32_t)v;
+                ui.focus = (uint8_t)k;
+            } else if (k == 2u && !src_synth())
+                ui.zoom = (uint8_t)clampi(ui.zoom + s, 0, ZOOM_MAX);
+            else if (k == 3u)
+                set.source = (uint8_t)clampi(set.source + s, 0, (int32_t)SMP_SOUNDS);
+        } else if (pg() == PG_GMAIN) {
+            if (k == 0u)
+                set.g_size = (uint8_t)clampi(set.g_size + s, 0, (int32_t)G_SIZE_N - 1);
+            else if (k == 1u)
+                set.g_dens = (uint8_t)clampi(set.g_dens + s, 1, G_DENS_MAX);
+            else if (k == 2u)
+                set.g_jitter = (uint8_t)clampi(set.g_jitter + s * 2, 0, 100);
+            else
+                set.g_spread = (uint8_t)clampi(set.g_spread + s * 5, 0, 100);
+        } else if (pg() == PG_GRAIN) {
+            if (k == 0u)
+                set.g_rev = (uint8_t)clampi(set.g_rev + s * 5, 0, 100);
+            else if (k == 1u)
+                set.g_detune = (uint8_t)clampi(set.g_detune + s * 2, 0, G_DETUNE_MAX);
+            else if (k == 3u)
+                set.g_shape = (uint8_t)clampi(set.g_shape + s, 0, (int32_t)WIN_SHAPES - 1);
+        } else if (ui.page == PG_SEL) {
             if (k == 0u)
                 set.pu_speed = (uint8_t)clampi(set.pu_speed + s, 0, (int32_t)PU_SPEED_N - 1);
             else if (k == 1u)
@@ -589,8 +893,11 @@ static void ui_buttons(void)
             case B_LFO:
                 ui.page = ui.page == PG_LFO ? PG_WAVES : PG_LFO;
                 break;
-            case B_ENV:
+            case B_ENV:                          /* the waves' LFOs (the synth), the grains' page (a sound) */
                 ui.page = ui.page == PG_ENV ? PG_WAVES : PG_ENV;
+                break;
+            case B_SCL:                          /* SEL: the WAVE page (START, END, ZOOM, SOURCE) */
+                ui.page = ui.page == PG_WAVE ? PG_WAVES : PG_WAVE;
                 break;
             case B_OCTDN:
             case B_OCTUP:
@@ -615,6 +922,10 @@ static void ui_buttons(void)
     if (snd.pub_sheds != ui.sheds_seen) {
         ui.sheds_seen = snd.pub_sheds;
         msg("CPU FULL: THE OLDEST DRONE DROPPED");
+    }
+    if (snd.pub_gsheds != ui.gsheds_seen) {
+        ui.gsheds_seen = snd.pub_gsheds;
+        msg("CPU FULL: FEWER GRAINS");
     }
 }
 
@@ -659,8 +970,9 @@ static void ui_leds(void)                        /* the keys whose step is latch
     for (b = 0; b < NB; b++) {
         int on = (b == B_OCTDN && set.oct < 0) || (b == B_OCTUP && set.oct > 0) || (b == B_HOME && voices_held()) ||
                  (b == B_FX && ui.page == PG_FX) || (b == B_LFO && (ui.page == PG_LFO || set.lfo_rate)) ||
-                 (b == B_ENV && (ui.page == PG_ENV || wlfo_on(W_SINE) || wlfo_on(W_TRI) || wlfo_on(W_SAW) ||
-                                 wlfo_on(W_SQUARE))) ||
+                 (b == B_ENV && (ui.page == PG_ENV || (src_synth() && (wlfo_on(W_SINE) || wlfo_on(W_TRI) ||
+                                                                         wlfo_on(W_SAW) || wlfo_on(W_SQUARE))))) ||
+                 (b == B_SCL && ui.page == PG_WAVE) ||
                  (b == B_EDIT && (ui.page == PG_SEQ || ui.page == PG_SEQ2)) || (b == B_PLAY && pl.on) ||
                  (b == B_ARP && (ui.page == PG_SEL || set.pu_speed));
         fm1_led_key(panel.btn[b], on);
@@ -693,6 +1005,13 @@ static void ui_frame(void)
     ui_master();
     pl_frame();
     snd_mix_update();
+    if ((ui.frames & 7u) == 0u) {                /* the WAVE page: the reading position, the mix (8 times a second) */
+        uint32_t w, h = 2166136261u;
+        ui.head_shown = snd.pub_head;
+        for (w = 0; w < NWAVES; w++)
+            h = fnv(h, snd_level[w] >> 10);
+        ui.mix_shown = h;
+    }
     ui_leds();
     ui_draw();
 }

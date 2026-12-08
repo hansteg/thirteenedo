@@ -10,6 +10,7 @@
  *   cc -O1 -Ibuild/gen -Ifirmware/src -Ifirmware/app -Itests -o build/host/app_test tests/app_test.c -lm
  *   build/host/app_test */
 #include "host_platform.h"
+#include <stddef.h>
 #include <math.h>
 
 static int failed;
@@ -125,7 +126,38 @@ static void quiet(void)                          /* every voice gone, the settin
     set.fade = 0;                                /* 0.1 s: the tests do not wait */
     set.rv_level = 0;                            /* dry: the pitch and silence checks (the reverb has its own) */
     host_frame();
-    render(CTL * 4u);
+    render(CTL * 70u);                           /* (a source change runs out: 64 blocks) */
+}
+
+static uint32_t IN;                              /* inside.wav's place among the sounds (the louder tests use it) */
+
+static uint32_t sound_named(const char *name)
+{
+    uint32_t k;
+    for (k = 0; k < SMP_SOUNDS; k++)
+        if (str_eq(SMP_NAME[k], name))
+            return k;
+    return 0;
+}
+
+static void part(uint32_t k, uint32_t a, uint32_t b)   /* sound k, START and END in 0.1 % of it */
+{
+    set.source = (uint8_t)(k + 1u);
+    set.p_start[k] = (uint32_t)((uint64_t)SMP_LEN[k] * a / 1000u);
+    set.p_end[k] = (uint32_t)((uint64_t)SMP_LEN[k] * b / 1000u);
+}
+
+static uint32_t live(void)                       /* grains sounding now */
+{
+    uint32_t k, n = 0;
+    for (k = 0; k < NG; k++)
+        n += snd.g[k].on;
+    return n;
+}
+
+static int fresh(uint32_t k)                    /* a grain begun in the block just rendered */
+{
+    return snd.g[k].on && snd.g[k].tw <= (uint32_t)CTL * snd.g[k].wstep;
 }
 
 /* ---------------------------------------------------------------- screen --- */
@@ -1033,6 +1065,586 @@ static void pulse(void)
 }
 
 /* ---------------------------------------------------------------- record --- */
+/* ---------------------------------------------------------------- grains --- */
+static void grains(void)
+{
+    uint32_t i, k, s, e, lo, hi;
+    quiet();
+    render(SEC / 2u);
+    check("nothing latched: exact silence, no grains", peak(0, SEC / 2u) == 0 && live() == 0u);
+    part(IN, 250, 350);                          /* the louder passage */
+    host_frame();
+    key(13);
+    render(SEC);
+    check("C4 latched: grains sound", peak(SEC / 2u, SEC / 2u) > 1000 && snd.pub_spawned > 0u);
+    {   /* DENSITY 4: about 4 grains at once */
+        uint32_t sum = 0;
+        for (i = 0; i < 400u; i++) {
+            host_render(buf, CTL);
+            sum += live();
+        }
+        check("DENSITY 4: about 4 grains at once", sum > 400u * 3u && sum < 400u * 5u);
+    }
+    for (k = 0; k < NG; k++)                     /* C4: every grain at a quarter of a source sample a sample */
+        if (snd.g[k].on && snd.g[k].inc != C4_INC)
+            break;
+    check("C4: grains read the sound as recorded (a quarter source sample a sample)", k == NG);
+    key(13);
+    key(26);                                     /* C5 */
+    render(SEC);
+    for (k = 0; k < NG; k++)
+        if (snd.g[k].on && snd.g[k].inc != 2 * C4_INC)
+            break;
+    check("C5: an octave up, twice the rate", k == NG && live() > 0u);
+    key(26);
+    key(14);                                     /* one 13EDO step above C4 */
+    render(SEC);
+    for (k = 0; k < NG; k++)
+        if (snd.g[k].on && abs(snd.g[k].inc - (int32_t)lround(C4_INC * pow(2.0, 1.0 / 13))) > 1)
+            break;
+    check("one step up: 2^(1/13) the rate (92.3 cents)", k == NG && live() > 0u);
+    key(14);
+    render(SEC * 2u);
+    check("released (0.1 s fade, 100 ms grains): exact silence", peak(SEC, SEC) == 0 && live() == 0u);
+
+    /* two keys: the grains take both pitches */
+    key(13);
+    key(26);
+    {
+        uint32_t c4 = 0, c5 = 0, other = 0;
+        for (i = 0; i < 1500u; i++) {
+            host_render(buf, CTL);
+            for (k = 0; k < NG; k++)
+                if (fresh(k)) {   /* just begun */
+                    c4 += snd.g[k].inc == C4_INC;
+                    c5 += snd.g[k].inc == 2 * C4_INC;
+                    other += snd.g[k].inc != C4_INC && snd.g[k].inc != 2 * C4_INC;
+                }
+        }
+        check("C4 and C5 latched: grains at both pitches, no other", c4 > 10u && c5 > 10u && other == 0u);
+    }
+    key(13);
+    key(26);
+    render(SEC * 2u);
+
+    /* SCAN: frozen, then 100 % of real time */
+    part(IN, 0, 1000);
+    set.g_scan = 0;
+    host_frame();
+    {
+        uint32_t h0 = snd.head;
+        render(SEC / 2u);
+        check("SCAN FROZEN: the reading position stays", snd.head == h0);
+        set.g_scan = 12;                         /* 100 % */
+        host_frame();
+        h0 = snd.head;
+        for (i = 0; i < 1378u; i++)
+            host_render(buf, CTL);
+        check("SCAN 100 %: a second of the sound a second", abs((int32_t)((snd.head - h0) >> POS_Q) - (int32_t)SMP_RATE) < 30);
+    }
+    /* START..END: grains begin inside (JITTER 0); SCAN wraps at END */
+    part(IN, 400, 450);
+    set.g_jitter = 0;
+    set.g_scan = 14;                             /* 200 % */
+    host_frame();
+    key(13);
+    snd_window(IN, &s, &e, &lo, &hi);
+    {
+        uint32_t bad = 0, n = 0;
+        for (i = 0; i < 6000u; i++) {
+            host_render(buf, CTL);
+            for (k = 0; k < NG; k++)
+                if (fresh(k)) {
+                    uint32_t p = snd.g[k].pos >> POS_Q;    /* a block read since: a few samples on */
+                    bad += p + 40u < s || p >= e + 40u;
+                    n++;
+                }
+            bad += (snd.head >> POS_Q) < s || (snd.head >> POS_Q) >= e;
+        }
+        check("START 40 %, END 45 %: every grain begins inside, the reading position wraps inside", bad == 0u && n > 50u);
+    }
+    /* REVERSE 50 %: about half backwards */
+    set.g_rev = 50;
+    host_frame();
+    {
+        uint32_t back = 0, n = 0;
+        for (i = 0; i < 6000u; i++) {
+            host_render(buf, CTL);
+            for (k = 0; k < NG; k++)
+                if (fresh(k)) {
+                    back += snd.g[k].inc < 0;
+                    n++;
+                }
+        }
+        check("REVERSE 50 %: about half the grains backwards", n > 100u && back > n * 35u / 100u && back < n * 65u / 100u);
+    }
+    set.g_rev = 0;
+    /* SPREAD 0: every grain in the middle; 100: scattered */
+    set.g_spread = 0;
+    host_frame();
+    render(SEC / 2u);
+    for (k = 0; k < NG; k++)
+        if (snd.g[k].on && snd.g[k].gl != snd.g[k].gr)
+            break;
+    check("SPREAD 0: every grain in the middle", k == NG);
+    set.g_spread = 100;
+    host_frame();
+    {
+        uint32_t diff = 0;
+        render(SEC);
+        for (i = SEC / 2u; i < SEC; i++)
+            diff += buf[2u * i] != buf[2u * i + 1u];
+        check("SPREAD 100: left and right differ", diff > SEC / 4u);
+    }
+    /* DETUNE 100 c: rates scattered within +-100 cents of C4 */
+    set.g_detune = 100;
+    host_frame();
+    {
+        int32_t lo = 1 << 30, hi = 0;
+        for (i = 0; i < 6000u; i++) {
+            host_render(buf, CTL);
+            for (k = 0; k < NG; k++)
+                if (fresh(k)) {
+                    lo = snd.g[k].inc < lo ? snd.g[k].inc : lo;
+                    hi = snd.g[k].inc > hi ? snd.g[k].inc : hi;
+                }
+        }
+        check("DETUNE 100 c: rates between -100 and +100 cents, spread out",
+              lo >= (int32_t)(C4_INC * 0.94) && hi <= (int32_t)(C4_INC * 1.065) && hi - lo > C4_INC / 20);
+    }
+    key(13);
+    quiet();
+
+    /* the extremes, for ASan: the longest grains, the highest pitch, backwards and forwards, at both ends */
+    {
+        static const uint16_t W[3][2] = {{0, 5}, {995, 1000}, {0, 1000}};
+        uint32_t w, snd_k, out = 0;
+        set.g_size = (uint8_t)(G_SIZE_N - 1u);
+        set.g_dens = G_DENS_MAX;
+        set.g_rev = 50;
+        set.g_jitter = 100;
+        set.g_detune = 100;
+        set.g_scan = (uint8_t)(G_SCAN_N - 1u);
+        press(B_OCTUP);
+        press(B_OCTUP);
+        key(26);                                 /* +39: 8 x the rate */
+        key(0);                                  /* +13 */
+        press(B_OCTDN);
+        press(B_OCTDN);
+        press(B_OCTDN);
+        press(B_OCTDN);
+        key(0);                                  /* -39: an eighth */
+        press(B_OCTUP);
+        press(B_OCTUP);
+        for (snd_k = 0; snd_k < SMP_SOUNDS; snd_k++)   /* every sound: its ends touch the next one's */
+            for (w = 0; w < 3u; w++) {
+                part(snd_k, W[w][0], W[w][1]);
+                host_frame();
+                render(SEC + SEC / 4u);          /* the last window's grains (1 s) end */
+                for (i = 0; i < 1378u; i++) {
+                    host_render(buf, CTL);
+                    for (k = 0; k < NG; k++)     /* every grain reads inside the chosen sound */
+                        if (snd.g[k].on && ((snd.g[k].pos >> POS_Q) < SMP_OFF[snd_k] ||
+                                            (snd.g[k].pos >> POS_Q) + 1u >= SMP_OFF[snd_k] + SMP_LEN[snd_k]))
+                            out++;
+                }
+                render(SEC);
+            }
+        check("the extremes (1 s grains, 8 x and 1/8, backwards, at both ends of every sound): grains, no stray reads "
+              "(ASan)", snd.pub_spawned > 0u && peak(0, SEC) < 32767);
+        check("... every grain inside its own sound (never into the next)", out == 0u);
+        check("... 16 overlapping, 3 keys: below full scale", peak(0, SEC * 2u) < 32767);
+        press(B_HOME);
+        render(SEC * 2u);
+    }
+    /* shedding: fewer grains, and back after a while */
+    quiet();
+    part(IN, 0, 1000);
+    set.g_dens = G_DENS_MAX;
+    host_frame();
+    key(13);
+    render(SEC / 2u);
+    {
+        uint32_t cap = snd.cap, sheds = snd.pub_gsheds;
+        audio_cpu_q8 = 230;
+        frames(1);
+        render(CTL * 2u);
+        check("CPU 90 %: fewer grains (the cap down by 4), no drone dropped", snd.cap == cap - 4u &&
+                                                           snd.pub_gsheds == sheds + 1u && held() == 1u &&
+                                                           live() <= cap - 4u && msg_on());
+        audio_cpu_q8 = 0;
+        for (i = 0; i < 3000u; i++)
+            host_render(buf, CTL);
+        check("... and a grain more every 2 s after", snd.cap == cap - 3u);
+    }
+    key(13);
+    app_audio_stop();
+    render(CTL);
+    check("app_audio_stop: silent at once, no grains", peak(0, CTL) == 0 && live() == 0u && held() == 0u);
+    quiet();
+}
+
+/* -------------------------------------------------------- shape, density --- */
+static void shapes(void)
+{
+    uint32_t sh, i, k;
+    quiet();
+    part(IN, 250, 350);
+    set.g_dens = 1;                              /* one grain at a time: its envelope alone */
+    set.g_size = 5;                              /* 100 ms */
+    set.g_jitter = 0;
+    set.g_spread = 0;
+    for (sh = 0; sh < WIN_SHAPES; sh++) {
+        uint32_t bad = 0, n = 0;
+        set.g_shape = (uint8_t)sh;
+        host_frame();
+        key(13);
+        render(SEC / 2u);
+        for (i = 0; i < 400u; i++) {
+            host_render(buf, CTL);
+            for (k = 0; k < NG; k++)
+                if (snd.g[k].on) {
+                    n++;
+                    bad += snd.g[k].win != WIN[sh];
+                }
+        }
+        key(13);
+        render(SEC / 2u);
+        check(sh == 0u ? "SHAPE SOFT: every new grain's window" : sh == 1u ? "SHAPE FLAT: every new grain's window"
+              : sh == 2u ? "SHAPE PERC: every new grain's window" : "SHAPE SWELL: every new grain's window",
+              n > 0u && bad == 0u);
+    }
+    check("the windows: 0 at both ends, full near the start (PERC), the middle (SOFT, FLAT), the end (SWELL)",
+          WIN[0][0] == 0 && WIN[0][HANN_N] == 0 && WIN[2][0] == 0 && WIN[2][HANN_N] == 0 && WIN[3][HANN_N] == 0 &&
+          WIN[0][HANN_N / 2u] == 32767 && WIN[1][HANN_N / 4u] == 32767 && WIN[2][HANN_N / 25u] > 32000 &&
+          WIN[3][HANN_N - HANN_N / 25u] > 32000 && WIN[2][HANN_N / 2u] < 10000);
+    {   /* PERC: a grain's loudest in its first tenth (the window, as it plays) */
+        int32_t first = 0, rest = 0;
+        set.g_shape = 2;
+        set.g_dens = 1;
+        set.g_size = 12;                         /* 1 s: one grain, alone for a while */
+        set.g_scan = 0;
+        host_frame();
+        key(13);
+        render(CTL * 4u);
+        for (i = 0; i < 1378u; i++) {
+            int32_t m;
+            host_render(buf, CTL);
+            m = peak(0, CTL);
+            for (k = 0; k < NG && !snd.g[k].on; k++)
+                ;
+            if (k == NG)
+                continue;
+            if (snd.g[k].tw < (HANN_N << 16) / 10u)
+                first = m > first ? m : first;
+            else if (snd.g[k].tw > (HANN_N << 16) / 2u)
+                rest = m > rest ? m : rest;
+        }
+        check("PERC: loudest at a grain's start, quiet in its second half", first > 2 * rest && first > 500);
+        key(13);
+    }
+    quiet();
+    /* DENSITY 48 with 1 s grains: up to 48 at once, no more than the cap */
+    part(IN, 0, 1000);
+    set.g_dens = G_DENS_MAX;
+    set.g_size = 12;
+    host_frame();
+    key(13);
+    render(SEC * 2u);
+    {
+        uint32_t most = 0;
+        for (i = 0; i < 1378u; i++) {
+            host_render(buf, CTL);
+            most = live() > most ? live() : most;
+        }
+        check("DENSITY 48, 1 s grains: 40..48 at once", most >= 40u && most <= NG && NG == 48u);
+        check("... below full scale", peak(0, CTL) < 32767);
+    }
+    key(13);
+    quiet();
+}
+
+/* ------------------------------------------------------------ WAVE page --- */
+static void wave_page(void)
+{
+    uint32_t i, k, vs, span, p0, other;
+    quiet();
+    audio_cpu_q8 = 0;
+    frames(120);                                 /* (the earlier tests' messages and CPU figure gone: clean shots) */
+    press(B_SCL);
+    check("SEL: the WAVE page, its LED lit", ui.page == PG_WAVE && host_led[panel.btn[B_SCL]]);
+    frames(2);
+    lint("layout lint: the WAVE page");
+    host_turn(EN_K4, 99);
+    host_frame();
+    check("KNOB 4: SOURCE, the last sound (clamped)", set.source == SMP_SOUNDS);
+    host_turn(EN_K4, -99);
+    host_frame();
+    check("KNOB 4: back to SYNTH", set.source == SRC_SYNTH);
+    host_frame();
+    lint("layout lint: the WAVE page, SYNTH");
+    host_png("build/shots/wave_synth.png");
+    {
+        uint32_t max;
+        check("SYNTH: START, END unused (0), ZOOM untouched by KNOB 3", knob_val(0, &max) == 0u &&
+                                                                         (host_turn(EN_K3, 2), host_frame(), ui.zoom == 0u));
+    }
+    set.source = (uint8_t)(IN + 1u);
+    host_frame();
+    lint("layout lint: the WAVE page, a sound");
+    host_png("build/shots/wave.png");
+    {
+        char t[16];
+        uint32_t max;
+        knob_text(t, 3, knob_val(3, &max));
+        check("SOURCE shows the sound's name", str_eq(t, SMP_NAME[IN]));
+    }
+    /* each sound its own START and END */
+    other = IN ? 0u : 1u;
+    if (SMP_SOUNDS > 1u) {
+        uint32_t keep = set.p_start[other];
+        host_turn(EN_K1, 20);
+        host_frame();
+        check("START on one sound leaves the other's", set.p_start[IN] > 0u && set.p_start[other] == keep);
+    }
+    /* zoom: the view narrows around the marker last turned; START's step narrows with it */
+    set.p_start[IN] = SMP_LEN[IN] / 3u;
+    ui.focus = 0;
+    wave_view(&vs, &span);
+    check("ZOOM 1x: the whole sound in view", vs == 0u && span == SMP_LEN[IN]);
+    host_turn(EN_K3, 3);
+    host_frame();
+    wave_view(&vs, &span);
+    check("ZOOM 8x: an eighth, START in the middle", ui.zoom == 3u && span == SMP_LEN[IN] >> 3 &&
+                                                     vs + span / 2u == SMP_LEN[IN] / 3u);
+    p0 = set.p_start[IN];
+    host_turn(EN_K1, 1);
+    host_frame();
+    check("ZOOM 8x: a detent moves START 1/120 of the view", set.p_start[IN] - p0 == span / 120u);
+    lint("layout lint: the WAVE page zoomed in");
+    host_turn(EN_K3, 99);
+    host_frame();
+    wave_view(&vs, &span);
+    p0 = set.p_start[IN];
+    host_turn(EN_K1, -1);
+    host_frame();
+    check("ZOOM 256x: the view about 0.1 s, a detent a few samples",
+          ui.zoom == ZOOM_MAX && span == SMP_LEN[IN] >> 8 && p0 - set.p_start[IN] == span / 120u &&
+          span / 120u < 16u);
+    {
+        char t[16];
+        uint32_t max;
+        knob_text(t, 0, knob_val(0, &max));
+        check("zoomed in: START to the millisecond (\"9.6xx s\")", t[str_len(t) - 6u] == '.');
+        if (t[str_len(t) - 6u] != '.')
+            printf("  (%s)\n", t);
+    }
+    /* the waveform: drawn from the sound itself when zoomed in, from the overview at 1x; never empty where it sounds */
+    part(IN, 250, 350);
+    ui.focus = 0;
+    host_frame();
+    for (k = 0, i = 0; i < WAVE_W; i++)
+        k += ui.col[i] > 5u;
+    check("ZOOM 256x in the loud passage: the columns have peaks", k > WAVE_W / 2u);
+    host_png("build/shots/wave_zoom.png");
+    host_turn(EN_K3, -99);
+    host_frame();
+    for (k = 0, i = 0; i < WAVE_W; i++)
+        k += ui.col[i] > 5u;
+    check("ZOOM 1x: the whole sound's peaks", k > WAVE_W / 2u);
+    /* the reading position moves on the strip; nothing else is redrawn for it */
+    set.g_scan = 12;                             /* 100 % */
+    key(13);
+    render(SEC / 2u);
+    frames(16);
+    {   /* (host_blits and host_pixels count one frame: summed here) */
+        uint32_t n = 0, most = 0;
+        for (i = 0; i < 64u; i++) {
+            host_render(buf, 22u * CTL);             /* ~16 ms of audio, then the main loop */
+            host_frame();
+            n += host_blits;
+            most = host_pixels > most ? host_pixels : most;
+        }
+        check("the reading position moves: the strip redrawn, never the waveform",
+              n > 0u && n <= 16u && most < WAVE_W * WAVE_H);   /* (the strip, and the band's CPU figure) */
+        if (!n || n > 16u || most >= WAVE_W * WAVE_H)
+            printf("  (%u blits, %u pixels at most)\n", n, most);
+    }
+    key(13);
+    set.g_scan = 0;
+    frames(4);
+    for (k = 0, i = 0; i < 16u; i++) {
+        host_frame();
+        k += host_blits;
+    }
+    check("lazy: the WAVE page unchanged, nothing sent", k == 0u);
+    /* switching sounds: the grains go to the new sound */
+    if (SMP_SOUNDS > 1u) {
+        uint32_t bad = 0;
+        part(other, 0, 1000);
+        set.p_start[other] = 0;
+        key(13);
+        render(SEC * 2u);                        /* the old sound's last grains end (SIZE 100 ms) */
+        for (i = 0; i < 800u; i++) {
+            host_render(buf, CTL);
+            for (k = 0; k < NG; k++)
+                if (snd.g[k].on && ((snd.g[k].pos >> POS_Q) < SMP_OFF[other] ||
+                                    (snd.g[k].pos >> POS_Q) >= SMP_OFF[other] + SMP_LEN[other]))
+                    bad++;
+        }
+        check("another sound chosen: every grain reads it", bad == 0u && live() > 0u);
+        key(13);
+    }
+    press(B_SCL);
+    check("SEL again: the main page", ui.page == PG_WAVES && !host_led[panel.btn[B_SCL]]);
+    quiet();
+}
+
+
+/* ------------------------------------------------------- source, pages --- */
+static void source_pages(void)
+{
+    uint32_t i;
+    int32_t a, b;
+    quiet();
+    check("the defaults: SYNTH, every sound whole, 100 ms grains x 4, SCAN 5 %, SOFT",
+          set.source == SRC_SYNTH && set.p_start[0] == 0u && set.p_end[IN] == SMP_LEN[IN] &&
+          G_SIZE_MS[set.g_size] == 100u && set.g_dens == 4u && G_SCAN_PCT[set.g_scan] == 5u && set.g_shape == 0u);
+    set.source = (uint8_t)(IN + 1u);
+    host_frame();
+    check("a sound: the main page is the grains' (pg GMAIN), ENV the GRAIN page", pg() == PG_GMAIN &&
+                                                                                 (press(B_ENV), pg() == PG_GRAIN));
+    host_turn(EN_K1, 6);
+    host_turn(EN_K2, 99);
+    host_turn(EN_K4, 2);
+    host_frame();
+    check("GRAIN: REVERSE 30 %, DETUNE 100 c, SHAPE PERC; the waves' LFOs untouched",
+          set.g_rev == 30u && set.g_detune == G_DETUNE_MAX && set.g_shape == 2u && set.wlfo_rate[0] == 0u);
+    lint("layout lint: GRAIN");
+    host_png("build/shots/grain.png");
+    press(B_ENV);
+    host_turn(EN_K1, 99);
+    host_turn(EN_K2, 99);
+    host_turn(EN_K3, 10);
+    host_turn(EN_K4, -99);
+    host_turn(EN_ALGO, -99);
+    host_frame();
+    check("GMAIN: SIZE 1 s, DENSITY 48, JITTER 30 %, SPREAD 0; ALGO: SCAN FROZEN; the wave mix and BEAT untouched",
+          G_SIZE_MS[set.g_size] == 1000u && set.g_dens == 48u && set.g_jitter == 30u && set.g_spread == 0u &&
+          set.g_scan == 0u && set.mix[W_SINE] == 100u && set.beat == 0u);
+    lint("layout lint: GMAIN, SCAN");
+    host_png("build/shots/gmain.png");
+    set.source = SRC_SYNTH;
+    host_frame();
+    host_turn(EN_K1, -5);
+    host_turn(EN_ALGO, 3);
+    host_frame();
+    check("SYNTH again: KNOB 1 the sine, ALGO BEAT; the grains' settings kept",
+          set.mix[W_SINE] == 90u && set.beat == 3u && G_SIZE_MS[set.g_size] == 1000u && set.g_dens == 48u);
+    /* the crossfade: a latched C4 keeps sounding from the synth into a sound and back, no click, no gap */
+    quiet();
+    part(IN, 250, 350);
+    set.source = SRC_SYNTH;
+    set.g_size = 5;
+    host_frame();
+    key(13);
+    render(SEC);
+    {   /* the level in 128-frame windows across each switch: a fade has windows between full and nothing */
+        int32_t pre, post, w, mid_out = 0, mid_in = 0;
+        pre = peak(SEC / 2u, SEC / 2u);          /* the drone, steady */
+        set.source = (uint8_t)(IN + 1u);
+        host_frame();
+        render(SEC);
+        for (w = 0; w < 2048; w += 128) {        /* the first 46 ms: the drone fading out */
+            a = peak((uint32_t)w, 128u);
+            mid_out += a > pre * 3 / 10 && a < pre * 8 / 10;
+        }
+        check("SYNTH -> a sound: the drone fades out over ~46 ms (not cut)", mid_out >= 2);
+        check("... the grains sound, the oscillators silent", live() > 0u && snd.src == IN + 1u &&
+                                                             peak(SEC / 2u, SEC / 2u) > 1000);
+        set.source = SRC_SYNTH;
+        host_frame();
+        render(SEC);
+        post = peak(SEC / 2u, SEC / 2u);         /* the drone again, steady */
+        for (w = 2048; w < 4096; w += 128) {     /* 46..93 ms: the drone fading in */
+            b = peak((uint32_t)w, 128u);
+            mid_in += b > post * 3 / 10 && b < post * 8 / 10;
+        }
+        check("a sound -> SYNTH: the grains gone, the drone fades in (not cut)", mid_in >= 2 && live() == 0u &&
+                                                                                 snd.src == SRC_SYNTH && post > 1000);
+        if (mid_out < 2 || mid_in < 2)
+            printf("  (windows between: %d out, %d in; levels %d, %d)\n", mid_out, mid_in, pre, post);
+    }
+    key(13);
+    /* the pulse with a sound: grains at its note */
+    quiet();
+    part(IN, 250, 350);
+    set.pu_speed = 3;                            /* 1 s */
+    set.pu_note = 13;                            /* C5 */
+    host_frame();
+    {
+        uint32_t c5 = 0, k;
+        for (i = 0; i < 3000u; i++) {
+            host_render(buf, CTL);
+            if ((i & 15u) == 0u)
+                host_frame();
+            for (k = 0; k < NG; k++)
+                c5 += fresh(k) && snd.g[k].inc == 2 * C4_INC;
+        }
+        check("the pulse with a sound: grains at its note (C5), no key latched", c5 > 5u && held() == 0u);
+    }
+    quiet();
+}
+
+/* ---------------------------------------------------------- the record: the sampler --- */
+static void record_sampler(void)
+{
+    host_boot();
+    set_defaults();
+    set.source = (uint8_t)(IN + 1u);
+    set.p_start[IN] = 12345;
+    set.p_end[IN] = 45678;
+    set.g_size = 7;
+    set.g_dens = 33;
+    set.g_scan = 2;
+    set.g_shape = 3;
+    set.mix[W_TRI] = 42;
+    host_frame();
+    press(B_SAVE);
+    set_defaults();
+    data_load();
+    check("the sampler's settings saved with the rest", set.source == IN + 1u && set.p_start[IN] == 12345u &&
+                                                        set.p_end[IN] == 45678u && set.g_size == 7u &&
+                                                        set.g_dens == 33u && set.g_scan == 2u && set.g_shape == 3u &&
+                                                        set.mix[W_TRI] == 42u);
+    {   /* a v1.5 record (version 11): all its settings, the sampler at its defaults (SYNTH) */
+        settings_t old;
+        memset(&old, 0, sizeof old);
+        set_defaults();
+        old = set;
+        old.ver = 11;
+        old.mix[W_SAW] = 55;
+        old.pl_int = 4;
+        store_save(SET_SLOT, APP_ID, &old, (uint32_t)offsetof(settings_t, source));
+        set.source = 2;
+        data_load();
+        check("a v1.5 record: its settings; SYNTH, the sampler at its defaults",
+              set.mix[W_SAW] == 55u && set.pl_int == 4u && set.source == SRC_SYNTH && set.g_dens == 4u &&
+              set.p_end[0] == SMP_LEN[0]);
+    }
+    {
+        settings_t bad;
+        memset(&bad, 0xEE, sizeof bad);
+        store_save(SET_SLOT, APP_ID, &bad, sizeof bad);
+        data_load();
+        check("a damaged record: the sampler's values clamped", set.source <= SMP_SOUNDS && set.g_size < G_SIZE_N &&
+                                                                set.g_dens >= 1u && set.g_dens <= G_DENS_MAX &&
+                                                                set.g_scan < G_SCAN_N && set.g_shape < WIN_SHAPES &&
+                                                                set.p_start[0] <= SMP_LEN[0] &&
+                                                                set.p_end[IN] <= SMP_LEN[IN]);
+    }
+}
+
 static void record(void)
 {
     host_boot();
@@ -1140,6 +1752,7 @@ int main(void)
 {
     if (system("mkdir -p build/shots") != 0)
         return 1;
+    IN = sound_named("INSIDE");
     screen();
     sound();
     reverb();
@@ -1147,7 +1760,12 @@ int main(void)
     wave_lfos();
     player();
     pulse();
+    grains();
+    shapes();
+    wave_page();
+    source_pages();
     record();
+    record_sampler();
     printf(failed ? "app test FAILED (%d)\n" : "app test passed\n", failed);
     return failed != 0;
 }

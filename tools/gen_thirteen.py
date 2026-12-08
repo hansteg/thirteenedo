@@ -100,6 +100,21 @@ def main():
     steps = [C4 * 2 ** (s / 13) for s in range(STEP_LO, STEP_HI + 1)]
     out.append(arr("STEP_INC[STEP_N]", "uint32_t", [f"{inc_of(f)}u" for f in steps], 8))
     out.append(arr("STEP_CHZ[STEP_N]", "uint32_t", [f"{int(round(f * 100))}u" for f in steps], 10))
+    out.append(arr("STEP_RATIO[STEP_N]", "uint32_t",   # the sampler: a step's rate against C4 (a sound as it is), Q16
+                   [f"{int(round(2 ** (k / 13) * 65536))}u" for k in range(STEP_LO, STEP_HI + 1)], 9))
+    # the sampler's grain windows, WIN[shape][0..256], 0 .. 32767 .. 0, Q15: SOFT (Hann), FLAT (Tukey: a raised cosine
+    # over the first and last 15 %), PERC (a raised cosine up in 4 %, then (1 - u)^2 down), SWELL (PERC backwards)
+    def rc(x):
+        return 0.5 - 0.5 * math.cos(math.pi * x)
+    def flat(t):
+        return rc(t / 0.15) if t < 0.15 else rc((1 - t) / 0.15) if t > 0.85 else 1.0
+    def perc(t):
+        return rc(t / 0.04) if t < 0.04 else (1 - (t - 0.04) / 0.96) ** 2
+    shapes = [lambda t: rc(2 * t) if t < 0.5 else rc(2 * (1 - t)), flat, perc, lambda t: perc(1 - t)]
+    out.append("#define HANN_N 256u")
+    out.append(f"#define WIN_SHAPES {len(shapes)}u")
+    out.append(arr("WIN[WIN_SHAPES][HANN_N + 1u]", "int16_t",
+                   ["{" + ", ".join(str(int(round(32767 * f(i / 256)))) for i in range(257)) + "}" for f in shapes], 1))
     fa, fh = [], []
     k = math.sqrt(2.0)
     for i in range(FILT_N):

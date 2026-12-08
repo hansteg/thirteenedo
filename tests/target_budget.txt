@@ -7,3 +7,6 @@ aud_fade_half 17
 rv_render 338
 snd_filter 19
 snd_pulse 3
+snd_grains 100000
+snd_spawn 100000
+snd_sampler 100000
