@@ -668,13 +668,24 @@ static void player(void)
     host_turn(EN_K1, -99);
     host_turn(EN_K2, -99);
     host_turn(EN_K3, -1);
-    host_turn(EN_K4, 5);                         /* unused on this page */
+    host_turn(EN_K4, 4);                         /* INTERVAL: 5 steps */
     host_frame();
-    check("player page 1: KNOB 1..3: every 1 s, 2 s long, 3 notes; KNOB 4 changes nothing",
-          PL_EVERY_S[set.pl_every] == 1u && PL_LENGTH_S[set.pl_length] == 2u && set.pl_max == 3u && set.pl_lo == -6 &&
-          set.pl_hi == 6);
-    lint("layout lint: player page 1");
+    check("player page 1: KNOB 1..4: every 1 s, 2 s long, 3 notes, INTERVAL 5 steps",
+          PL_EVERY_S[set.pl_every] == 1u && PL_LENGTH_S[set.pl_length] == 2u && set.pl_max == 3u && set.pl_int == 5u &&
+          set.pl_lo == -6 && set.pl_hi == 6);
+    {
+        char a[16], b[16];
+        uint32_t max;
+        knob_text(a, 3, knob_val(3, &max));
+        set.pl_int = 1;
+        knob_text(b, 3, knob_val(3, &max));
+        check("INTERVAL: \"5 st  462 c\", \"ALL\"", str_eq(a, "5 st  462 c") && str_eq(b, "ALL"));
+        set.pl_int = 5;
+    }
+    lint("layout lint: player page 1, INTERVAL");
     host_png("build/shots/player1.png");
+    set.pl_int = 1;
+    host_frame();
     press(B_EDIT);
     check("EDIT again: player page 2 (LOW, HIGH), EDIT still lit", ui.page == PG_SEQ2 && host_led[panel.btn[B_EDIT]]);
     check("page 2 opens: LOW's and HIGH's keys flash (-6, +6: keys 7, 19)", lit(7) && lit(19) && !lit(13));
@@ -829,6 +840,52 @@ static void player(void)
             }
         }
         check("KEYS AT OCT -2 (at OCT 0): only steps -39..-13", out2 == 0u && __builtin_popcountll(ids2) > 6);
+        {   /* INTERVAL 5 over LOW..HIGH -39..+39: only the chain of fourths through C4 (..., -10, -5, 0, 5, 10, ...) */
+            uint32_t bad = 0, used = 0, low = 0, high = 0;
+            uint8_t seen[STEP_N] = {0};
+            set.pl_win = 0;
+            set.pl_from = PL_FROM_BOUNDS;
+            set.pl_lo = STEP_LO;
+            set.pl_hi = STEP_HI;
+            set.pl_int = 5;
+            set.pl_max = 10;
+            pl_stop();
+            render(SEC / 2u);
+            pl_start();
+            for (i = 0; i < 20u * 63u; i++) {
+                uint32_t k;
+                host_frame();
+                host_render(buf, 704u);
+                for (k = 0; k < pl.n; k++) {
+                    bad += ((pl.id[k] % 5) + 5) % 5 != 0;
+                    seen[pl.id[k] - STEP_LO] = 1;
+                }
+            }
+            for (i = 0; i < STEP_N; i++)
+                if (seen[i]) {
+                    used++;
+                    low += (int32_t)i + STEP_LO < 0;
+                    high += (int32_t)i + STEP_LO > 0;
+                }
+            check("INTERVAL 5: only steps a multiple of 5 from C4, low and high alike", bad == 0u && used > 8u &&
+                  low > 0u && high > 0u);
+            set.pl_int = 13;                     /* the octaves of C4 only: -39, -26, -13, 0 (yours), 13, 26, 39 */
+            pl_stop();
+            render(SEC / 2u);
+            pl_start();
+            bad = 0;
+            for (i = 0; i < 10u * 63u; i++) {
+                uint32_t k;
+                host_frame();
+                host_render(buf, 704u);
+                for (k = 0; k < pl.n; k++)
+                    bad += pl.id[k] % 13 != 0 || pl.id[k] == 0;
+            }
+            check("INTERVAL 13: only C4's octaves, your C4 left alone", bad == 0u);
+            set.pl_int = 1;
+            set.pl_lo = -2;
+            set.pl_hi = 2;
+        }
         set.pl_win = 0;
         set.pl_from = PL_FROM_BOUNDS;
         set.pl_max = 3;
@@ -1000,6 +1057,7 @@ static void record(void)
     set.pl_hi = -20;
     set.pl_from = PL_FROM_KEYS;
     set.pl_win = 5;
+    set.pl_int = 6;
     host_frame();
     press(B_SAVE);
     check("SAVE: saved", ui.saved == 1);
@@ -1011,7 +1069,8 @@ static void record(void)
                                           set.wlfo_rate[W_SAW] == 9u && set.wlfo_shape[W_SQUARE] == LFO_RANDOM &&
                                           set.pl_every == 3u && set.pl_max == 9u && set.pu_speed == 7u &&
                                           set.pu_note == -4 && set.pl_lo == 10 && set.pl_hi == -20 &&
-                                          set.pl_from == PL_FROM_KEYS && set.pl_win == 5u);
+                                          set.pl_from == PL_FROM_KEYS && set.pl_win == 5u &&
+                                          set.pl_int == 6u);
     host_press(B_SAVE, 1);
     frames(40);
     host_press(B_SAVE, 0);

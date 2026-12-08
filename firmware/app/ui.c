@@ -167,7 +167,7 @@ static const char *const KNOB_NAME[NPAGES][4] = {{"SINE", "TRI", "SAW", "SQUARE"
                                                 {"REVERB", "DECAY", "TONE", "PRE"},
                                                 {"RATE", "LOW", "HIGH", "SHAPE"},
                                                 {"SINE LFO", "TRI LFO", "SAW LFO", "SQR LFO"},
-                                                {"EVERY", "LENGTH", "MAX", ""},
+                                                {"EVERY", "LENGTH", "MAX", "INTERVAL"},
                                                 {"SPEED", "LENGTH", "FADE", "NOTE"},
                                                 {"LOW", "HIGH", "FROM", "KEYS AT"}};   /* "": a knob the page does not use */
 
@@ -202,7 +202,11 @@ static uint32_t knob_val(uint32_t k, uint32_t *max)   /* KNOB k's value on the p
     }
     if (ui.page == PG_SEQ) {
         *max = k == 0u ? PL_EVERY_N - 1u : k == 1u ? PL_LENGTH_N - 1u : PL_KEYS;
-        return k == 0u ? set.pl_every : k == 1u ? set.pl_length : k == 2u ? set.pl_max : 0u;
+        if (k == 3u) {
+            *max = PL_INT_MAX - 1u;
+            return set.pl_int - 1u;              /* 0 = ALL */
+        }
+        return k == 0u ? set.pl_every : k == 1u ? set.pl_length : set.pl_max;
     }
     if (ui.page == PG_SEQ2) {                    /* LOW, HIGH: a step, shown from STEP_LO */
         *max = (uint32_t)(STEP_HI - STEP_LO);
@@ -288,9 +292,16 @@ static void knob_text(char *b, uint32_t k, uint32_t v)
             fmt_secs(b, PL_EVERY_S[v < PL_EVERY_N ? v : 0u]);
         else if (k == 1u)
             fmt_secs(b, PL_LENGTH_S[v < PL_LENGTH_N ? v : 0u]);
-        else {
+        else if (k == 2u) {
             fmt_int(b, (int32_t)v);
             str_cpy(b + str_len(b), v == 1u ? " NOTE" : " NOTES", 7);
+        } else if (!v)
+            str_cpy(b, "ALL", 4);
+        else {                                   /* "5 st  462 c" */
+            fmt_int(b, (int32_t)v + 1);
+            str_cpy(b + str_len(b), " st  ", 6);
+            fmt_int(b + str_len(b), (int32_t)(((v + 1u) * 120000u / 13u + 50u) / 100u));
+            str_cpy(b + str_len(b), " c", 3);
         }
         return;
     }
@@ -477,6 +488,8 @@ static void ui_knobs(void)
                 set.pl_length = (uint8_t)clampi(set.pl_length + s, 0, (int32_t)PL_LENGTH_N - 1);
             else if (k == 2u)
                 set.pl_max = (uint8_t)clampi(set.pl_max + s, 1, PL_KEYS);
+            else
+                set.pl_int = (uint8_t)clampi(set.pl_int + s, 1, PL_INT_MAX);
         } else if (ui.page == PG_SEQ2) {
             if (k == 0u)
                 set.pl_lo = (int8_t)clampi(set.pl_lo + s, STEP_LO, STEP_HI);

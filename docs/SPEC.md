@@ -25,7 +25,7 @@ square) for all voices, a shared low-pass, a plate reverb, long fades.
 | MASTER | Output level |
 | ENV | Toggles the waves' LFO page: KNOB 1..4 the LFO rate of SINE, TRI, SAW, SQUARE (OFF and BEAT's rates; the LFOs are sines). LED lit on the page and while any runs |
 | PLAY | Starts / stops the random player; LED lit while it runs |
-| EDIT | The player's pages, in turn: page 1 (KNOB 1 EVERY: 1, 2, 3, 5, 8, 10, 15, 20, 30, 45 s, 1, 1.5, 2, 3, 4, 5 min; KNOB 2 LENGTH: 2, 3, 5, 8, 10, 15, 20, 30, 45 s, 1, 1.5, 2, 3, 4, 5, 7.5, 10 min; KNOB 3 MAX: 1..27 notes), page 2 (KNOB 1 LOW, KNOB 2 HIGH: -39..+39 13EDO steps around C4, 1 a detent, shown with their frequencies; KNOB 3 FROM: LOW-HIGH or THE KEYS; KNOB 4 KEYS AT: FOLLOW, OCT -2..+2), then the wave mix. Turning LOW or HIGH, or opening page 2, flashes both their keys once, 0.3 s (FROM LOW-HIGH only, keys on view at the current OCT); a bound off the keys puts "LOW: ON THE KEYS AT OCT -2" (the nearest OCT that shows it) in the status strip. FROM THE KEYS greys LOW and HIGH, FROM LOW-HIGH greys KEYS AT. LED lit on both pages |
+| EDIT | The player's pages, in turn: page 1 (KNOB 1 EVERY: 1, 2, 3, 5, 8, 10, 15, 20, 30, 45 s, 1, 1.5, 2, 3, 4, 5 min; KNOB 2 LENGTH: 2, 3, 5, 8, 10, 15, 20, 30, 45 s, 1, 1.5, 2, 3, 4, 5, 7.5, 10 min; KNOB 3 MAX: 1..27 notes; KNOB 4 INTERVAL: ALL, 2..13 steps, shown in steps and cents), page 2 (KNOB 1 LOW, KNOB 2 HIGH: -39..+39 13EDO steps around C4, 1 a detent, shown with their frequencies; KNOB 3 FROM: LOW-HIGH or THE KEYS; KNOB 4 KEYS AT: FOLLOW, OCT -2..+2), then the wave mix. Turning LOW or HIGH, or opening page 2, flashes both their keys once, 0.3 s (FROM LOW-HIGH only, keys on view at the current OCT); a bound off the keys puts "LOW: ON THE KEYS AT OCT -2" (the nearest OCT that shows it) in the status strip. FROM THE KEYS greys LOW and HIGH, FROM LOW-HIGH greys KEYS AT. LED lit on both pages |
 | ARP | Toggles the pulse's page: KNOB 1 SPEED (OFF, every 0.5, 0.75, 1, 1.5, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 30, 45, 60 s), KNOB 2 LENGTH (10..100 %, 5 a detent), KNOB 3 FADE (0.05, 0.1, 0.2, 0.3, 0.5, 0.75, 1, 1.5, 2 s), KNOB 4 NOTE (-39..+39 13EDO steps around C4: the lowest to the highest step, 32.7 .. 2093 Hz). LED lit on the page and while the pulse runs |
 | SEL (B_SCL), GLO, SEQ, REC | Unused |
 | OCT− + OCT+ held 5 s | Reserved by the platform (boot mode, recovery) |
@@ -77,7 +77,8 @@ square) for all voices, a shared low-pass, a plate reverb, long fades.
 In the main loop (player.c). PLAY starts it, with its first note at once. Then every EVERY × a random 0.5..1.5 it may
 add a note: only while it has fewer than MAX, and fewer than 27 drones are latched (it never steals a voice); the note
 is a random step from LOW to HIGH (either way round; anywhere in -39..+39, independent of OCT), or with FROM THE KEYS
-from the 27 keys at KEYS AT's OCT (FOLLOW: the current OCT), that is not sounding at all (latched or fading out). Each of its notes is released after LENGTH × a random 0.5..1.5.
+from the 27 keys at KEYS AT's OCT (FOLLOW: the current OCT), that is not sounding at all and, with an INTERVAL of n steps, is a multiple of n from C4 (a chain of that interval
+through step 0, the same wherever the range is) (latched or fading out). Each of its notes is released after LENGTH × a random 0.5..1.5.
 It keeps a list of its own notes and never touches any other: a key tapped on one of its notes takes the note over
 (it stays latched, the player forgets it); a note of its stolen, shed or cleared by HOME leaves its list. PLAY again
 stops it and releases its notes (they fade out with FADE); HOME stops it too. Its notes look like yours on the screen
@@ -104,7 +105,7 @@ sine). Record version 5 (v0.6..v0.7) held the overtones (since removed: their 16
 ignored). From v0.8 (record version 6) the player's four settings (defaults: every 15 s, 30 s long, 4 notes, 13 keys). From v1.0 (record version 7) the pulse's four settings (defaults: OFF, 50 %, 0.5 s, C4). From v1.2 (record version 8) the player's LOW
 and HIGH (defaults: -6, +6); a record of version 6 or 7 has them made from its RANGE (the same keys around the
 middle, at OCT 0), which is kept but no longer used. From v1.3 (record version 9) FROM (default LOW-HIGH); from v1.4 (record
-version 10) KEYS AT (default FOLLOW). Latched drones are
+version 10) KEYS AT (default FOLLOW); from v1.5 (record version 11) INTERVAL (default ALL). Latched drones are
 not stored.
 
 ## MIDI
@@ -132,4 +133,5 @@ None in v0.1: MIDI in is read and dropped, nothing is sent.
 11. v1.2: the player's LOW and HIGH (its second EDIT page) in place of RANGE, over the whole range.
 12. v1.3: LOW's and HIGH's keys blink, the OCT hint; FROM (LOW-HIGH or THE KEYS).
 13. v1.4: LOW and HIGH flash once; KEYS AT (FOLLOW, OCT -2..+2) for FROM THE KEYS.
-14. Hardware check: levels, the CPU load with every key latched and the filter on, the feel of the encoders.
+14. v1.5: the player's INTERVAL (ALL, 2..13 steps, anchored at C4).
+15. Hardware check: levels, the CPU load with every key latched and the filter on, the feel of the encoders.
