@@ -424,7 +424,8 @@ static void bound_moved(int32_t id, const char *name)
         return;
     for (o = -OCT_MAX; o <= OCT_MAX; o++) {      /* the OCT nearest the current one that shows it */
         int32_t kk = id - 13 * o + KEY_MID;
-        if (kk >= 0 && kk < PL_KEYS && (best == 99 || abs(o - set.oct) < abs(best - set.oct)))
+        int32_t d = o - set.oct, e = best - set.oct;   /* (no abs() in the firmware's libc) */
+        if (kk >= 0 && kk < PL_KEYS && (best == 99 || (d < 0 ? -d : d) < (e < 0 ? -e : e)))
             best = o;
     }
     str_cpy(ui.msg_buf, name, sizeof ui.msg_buf);
