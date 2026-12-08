@@ -10,4 +10,5 @@ snd_pulse 3
 snd_grains 174
 snd_spawn 11
 snd_sampler 12
-snd_xfade 100000
+snd_xfade 13
+snd_source 100000

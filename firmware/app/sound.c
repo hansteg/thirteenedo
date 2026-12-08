@@ -545,6 +545,24 @@ static __attribute__((noinline)) void snd_sampler(int32_t *l, int32_t *r, uint32
     snd_grains(l, r, n);
 }
 
+/* a source change, a block at a time (rare): the one sounding fades out, then the new one starts and fades in */
+static __attribute__((noinline)) void snd_source(uint32_t want)
+{
+    uint32_t j;
+    if (want != snd.src) {
+        snd.src_g -= XF_STEP;
+        if (snd.src_g <= 0) {
+            snd.src_g = 0;
+            snd.src = (uint8_t)want;
+            for (j = 0; j < NG; j++)             /* the old sound's grains end (silent now) */
+                snd.g[j].on = 0;
+            snd.head = 0;                        /* (outside any window: the new sound's START) */
+            snd.acc = 0;
+        }
+    } else
+        snd.src_g = snd.src_g + XF_STEP > XF_ONE ? XF_ONE : snd.src_g + XF_STEP;
+}
+
 /* the source crossfade over a block: a ramp from x0 to x1 (Q15) */
 static __attribute__((noinline)) void snd_xfade(int32_t *l, int32_t *r, uint32_t n, int32_t x0, int32_t x1)
 {
@@ -621,18 +639,8 @@ static void app_audio(int32_t *out, uint32_t n)
     /* the source: a change fades the one sounding out, then the new one in (the latched voices keep sounding) */
     want = set.source <= SMP_SOUNDS ? set.source : SRC_SYNTH;
     x0 = snd.src_g;
-    if (want != snd.src) {
-        snd.src_g -= XF_STEP;
-        if (snd.src_g <= 0) {
-            snd.src_g = 0;
-            snd.src = (uint8_t)want;
-            for (j = 0; j < NG; j++)             /* the old sound's grains end (silent now) */
-                snd.g[j].on = 0;
-            snd.head = 0;                        /* (outside any window: the new sound's START) */
-            snd.acc = 0;
-        }
-    } else if (snd.src_g < XF_ONE)
-        snd.src_g = snd.src_g + XF_STEP > XF_ONE ? XF_ONE : snd.src_g + XF_STEP;
+    if (want != snd.src || snd.src_g < XF_ONE)
+        snd_source(want);
     for (j = 0; j <= NV; j++) {                  /* the 27 drones, then the pulse */
         voice_t *v = &snd.v[j];
         uint32_t inc0, inc1, inc2, m, ph0, ph1, ph2;
