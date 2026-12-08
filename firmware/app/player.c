@@ -3,7 +3,7 @@
 /* The random player (docs/SPEC.md "The random player"), in the main loop. PLAY starts and stops it; its two EDIT pages
  * set EVERY (a new note on average every ..), LENGTH (each sounding on average ..), MAX (its notes at once), and LOW
  * and HIGH (the steps it picks from, anywhere in Thirteen's range, independent of OCT) or, FROM set to KEYS, the 27 keys
- * at the current OCT. Each wait and each length is the setting times a
+ * at the OCT KEYS AT names (or the current one: FOLLOW). Each wait and each length is the setting times a
  * random 0.5 .. 1.5.
  *
  * It keeps a list of its own notes and leaves every other drone alone: it never picks a step that sounds (latched or
@@ -114,8 +114,9 @@ static void pl_frame(void)
         return;
     {
         int32_t cand[STEP_N], lo = set.pl_lo, hi = set.pl_hi, k;
-        if (set.pl_from == PL_FROM_KEYS) {       /* the 27 keys as they are now (OCT) */
-            lo = -KEY_MID + 13 * set.oct;
+        if (set.pl_from == PL_FROM_KEYS) {       /* the 27 keys at KEYS AT's OCT, or as they are now (FOLLOW) */
+            int32_t oct = set.pl_win ? (int32_t)set.pl_win - 1 - OCT_MAX : set.oct;
+            lo = -KEY_MID + 13 * oct;
             hi = lo + PL_KEYS - 1;
         }
         uint32_t nc = 0, held = 0, j;

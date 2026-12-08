@@ -653,16 +653,7 @@ static int latched_id(int32_t id)
     return 0;
 }
 
-static int blinks(uint32_t k)                    /* key k's LED goes on and off within half a second */
-{
-    uint32_t i, on = 0, off = 0;
-    for (i = 0; i < 30u; i++) {                  /* 30 frames, ~0.5 s */
-        host_frame();
-        on += host_led[14u + k] != 0;
-        off += host_led[14u + k] == 0;
-    }
-    return on > 3u && off > 3u;
-}
+static int lit(uint32_t k) { return host_led[14u + k] != 0; }
 
 static void player(void)
 {
@@ -686,15 +677,17 @@ static void player(void)
     host_png("build/shots/player1.png");
     press(B_EDIT);
     check("EDIT again: player page 2 (LOW, HIGH), EDIT still lit", ui.page == PG_SEQ2 && host_led[panel.btn[B_EDIT]]);
-    check("page 2 opens: LOW's and HIGH's keys blink (-6, +6: keys 7, 19)", blinks(7) && blinks(19) && !blinks(13));
+    check("page 2 opens: LOW's and HIGH's keys flash (-6, +6: keys 7, 19)", lit(7) && lit(19) && !lit(13));
+    frames(25);                                  /* 0.4 s */
+    check("... once (dark 0.4 s later)", !lit(7) && !lit(19));
     host_turn(EN_K1, 4);
     host_turn(EN_K2, -4);
     host_frame();
     check("player page 2: LOW -2, HIGH +2, FROM LOW-HIGH", set.pl_lo == -2 && set.pl_hi == 2 && set.pl_max == 3u &&
                                                            set.pl_from == PL_FROM_BOUNDS);
-    check("... their keys (11, 15) blink now", blinks(11) && blinks(15) && !blinks(7));
-    frames(160);                                 /* 2.5 s */
-    check("... and stop after 2 s", !blinks(11) && !blinks(15));
+    check("... both their keys (11, 15) flash", lit(11) && lit(15) && !lit(7));
+    frames(25);
+    check("... once", !lit(11) && !lit(15));
     {   /* a bound off the keys: the status strip says which OCT shows it */
         int8_t lo = set.pl_lo;
         host_turn(EN_K1, -24);                   /* -26: below the keys at OCT 0 (key -13) */
@@ -713,10 +706,21 @@ static void player(void)
     check("KNOB 3: FROM THE KEYS (LOW and HIGH kept, greyed)", set.pl_from == PL_FROM_KEYS && set.pl_lo == -2 &&
                                                                set.pl_hi == 2);
     lint("layout lint: FROM THE KEYS");
-    host_png("build/shots/player2_keys.png");
     host_turn(EN_K1, 3);
     host_frame();
-    check("FROM THE KEYS: turning LOW moves it, but no keys blink", set.pl_lo == 1 && !blinks(14) && !blinks(15));
+    check("FROM THE KEYS: turning LOW moves it, but no keys flash", set.pl_lo == 1 && !lit(14) && !lit(15));
+    host_turn(EN_K4, 4);
+    host_frame();
+    {
+        char w[16];
+        uint32_t max;
+        knob_text(w, 3, knob_val(3, &max));
+        check("KNOB 4: KEYS AT OCT +1", set.pl_win == 4u && str_eq(w, "OCT +1"));
+    }
+    host_png("build/shots/player2_keys.png");
+    host_turn(EN_K4, -9);
+    host_frame();
+    check("KNOB 4 down: FOLLOW", set.pl_win == 0u);
     host_turn(EN_K1, -3);
     host_turn(EN_K3, -1);
     host_frame();
@@ -790,6 +794,9 @@ static void player(void)
         set.pl_from = PL_FROM_KEYS;
         set.pl_max = 8;
         press(B_OCTUP);
+        pl_stop();                               /* its LOW..HIGH notes gone: a clean start */
+        render(SEC / 2u);
+        pl_start();
         for (i = 0; i < 20u * 63u; i++) {
             uint32_t k;
             host_frame();
@@ -804,6 +811,25 @@ static void player(void)
         check("FROM THE KEYS at OCT +1: only steps 0..26, wider than LOW..HIGH", out2 == 0u &&
                                                                                __builtin_popcountll(ids2) > 6);
         press(B_OCTDN);
+        set.pl_win = 1;                          /* KEYS AT OCT -2: steps -39..-13, whatever OCT is */
+        pl_stop();
+        render(SEC / 2u);
+        pl_start();
+        ids2 = 0;
+        out2 = 0;
+        for (i = 0; i < 20u * 63u; i++) {
+            uint32_t k;
+            host_frame();
+            host_render(buf, 704u);
+            for (k = 0; k < pl.n; k++) {
+                if (pl.id[k] < -39 || pl.id[k] > -13)
+                    out2++;
+                else
+                    ids2 |= 1ull << (pl.id[k] + 39);
+            }
+        }
+        check("KEYS AT OCT -2 (at OCT 0): only steps -39..-13", out2 == 0u && __builtin_popcountll(ids2) > 6);
+        set.pl_win = 0;
         set.pl_from = PL_FROM_BOUNDS;
         set.pl_max = 3;
         pl_stop();                               /* a clean start for the next checks: LOW..HIGH again */
@@ -973,6 +999,7 @@ static void record(void)
     set.pl_lo = 10;
     set.pl_hi = -20;
     set.pl_from = PL_FROM_KEYS;
+    set.pl_win = 5;
     host_frame();
     press(B_SAVE);
     check("SAVE: saved", ui.saved == 1);
@@ -984,7 +1011,7 @@ static void record(void)
                                           set.wlfo_rate[W_SAW] == 9u && set.wlfo_shape[W_SQUARE] == LFO_RANDOM &&
                                           set.pl_every == 3u && set.pl_max == 9u && set.pu_speed == 7u &&
                                           set.pu_note == -4 && set.pl_lo == 10 && set.pl_hi == -20 &&
-                                          set.pl_from == PL_FROM_KEYS);
+                                          set.pl_from == PL_FROM_KEYS && set.pl_win == 5u);
     host_press(B_SAVE, 1);
     frames(40);
     host_press(B_SAVE, 0);

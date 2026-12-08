@@ -44,12 +44,15 @@ typedef struct {
     /* SET_VER 8 (v1.2): the player's bounds, independent of OCT */
     int8_t pl_lo, pl_hi;         /* the steps it picks from, STEP_LO..STEP_HI around C4 (pl_lo > pl_hi: swapped) */
     /* SET_VER 9 (v1.3) */
-    uint8_t pl_from;             /* PL_FROM_BOUNDS: LOW..HIGH; PL_FROM_KEYS: the 27 keys at the current OCT */
+    uint8_t pl_from;             /* PL_FROM_BOUNDS: LOW..HIGH; PL_FROM_KEYS: the 27 keys (at pl_win) */
+    /* SET_VER 10 (v1.4) */
+    uint8_t pl_win;              /* FROM THE KEYS: 0 the keys at the current OCT (FOLLOW), 1..5 at OCT -2..+2 */
 } settings_t;
 
-#define SET_VER 9u               /* 1: v0.1..v0.2 (no reverb), 2: v0.3 (no LFO, BEAT in 0.05 Hz steps), 3: v0.4,
+#define SET_VER 10u              /* 1: v0.1..v0.2 (no reverb), 2: v0.3 (no LFO, BEAT in 0.05 Hz steps), 3: v0.4,
                                   * 4: v0.5, 5: v0.6..v0.7 (overtones, now reserved), 6: v0.8..v0.9 (no pulse),
-                                  * 7: v1.0..v1.1 (the player's RANGE, no LOW / HIGH), 8: v1.2 (no FROM) */
+                                  * 7: v1.0..v1.1 (the player's RANGE, no LOW / HIGH), 8: v1.2 (no FROM),
+                                  * 9: v1.3 (no KEYS AT) */
 #define SET_SLOT 34u             /* clear of Solinaesque (0..32) and Looching 2026 (35) on a shared unit */
 #define MIX_MAX 100
 #define BEAT_MAX (RATE_N - 1u)
@@ -72,6 +75,7 @@ static const uint16_t PL_LENGTH_S[] = {2, 3, 5, 8, 10, 15, 20, 30, 45, 60, 90, 1
 #define PL_LENGTH_N (sizeof PL_LENGTH_S / sizeof PL_LENGTH_S[0])
 #define PL_KEYS 27
 enum { PL_FROM_BOUNDS, PL_FROM_KEYS, PL_FROM_N };
+#define PL_WIN_N (2u * OCT_MAX + 2u)     /* FOLLOW, OCT -2..+2 */
 
 /* the pulse's steps: its period (index 0 = OFF), its fade */
 static const uint16_t PU_PERIOD_MS[] = {0, 500, 750, 1000, 1500, 2000, 3000, 4000, 5000, 6000, 8000, 10000, 12000,
@@ -140,6 +144,7 @@ static void set_defaults(void)                   /* a pure sine drone, 4 s fades
     set.pl_lo = -6;                              /* the 13 steps around C4 (as RANGE 13 was) */
     set.pl_hi = 6;
     set.pl_from = PL_FROM_BOUNDS;
+    set.pl_win = 0;                              /* FOLLOW */
 }
 
 static void set_clamp(void)                      /* never trust what was stored (another version, a damaged copy) */
@@ -204,6 +209,8 @@ static void set_clamp(void)                      /* never trust what was stored 
         set.pl_hi = 6;
     if (set.pl_from >= PL_FROM_N)
         set.pl_from = PL_FROM_BOUNDS;
+    if (set.pl_win >= PL_WIN_N)
+        set.pl_win = 0;
 }
 
 static void data_load(void)                      /* defaults, then the record over them */

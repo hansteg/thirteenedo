@@ -27,8 +27,7 @@ enum { PG_WAVES, PG_FX, PG_LFO, PG_ENV, PG_SEQ, PG_SEL, PG_SEQ2, NPAGES };   /* 
 #define HOLD_MS 500u             /* SAVE held: the defaults */
 #define MSG_MS 1500u
 #define MIX_STEP 2               /* % a detent */
-#define BOUNDS_MS 2000u          /* LOW's and HIGH's keys blink this long */
-#define BLINK_MS 200u
+#define BOUNDS_MS 300u           /* LOW's and HIGH's keys flash once, this long */
 #define CPU_SHOW_MS 1000u        /* the band's CPU figure: the highest load of the last second */
 #define SHED_Q8 205              /* load shedding above 80 % (audio_cpu_q8 is /256, averaged over ~93 ms) ... */
 #define SHED_MS 150u             /* ... at most one drone every 150 ms (the average needs that long to follow) */
@@ -51,7 +50,7 @@ static struct {
     uint32_t sig[NAREAS];
     uint32_t msg_gen;            /* counts the messages: one text in msg_buf can change (the status strip's signature) */
     char msg_buf[40];
-    uint32_t bounds_until;       /* LOW's and HIGH's keys blink until then (a bound turned, page 2 opened) */
+    uint32_t bounds_until;       /* LOW's and HIGH's keys lit until then (a bound turned, page 2 opened) */
 } ui = {.master_q8 = 256};
 
 static void msg(const char *s)
@@ -170,7 +169,7 @@ static const char *const KNOB_NAME[NPAGES][4] = {{"SINE", "TRI", "SAW", "SQUARE"
                                                 {"SINE LFO", "TRI LFO", "SAW LFO", "SQR LFO"},
                                                 {"EVERY", "LENGTH", "MAX", ""},
                                                 {"SPEED", "LENGTH", "FADE", "NOTE"},
-                                                {"LOW", "HIGH", "FROM", ""}};   /* "": a knob the page does not use */
+                                                {"LOW", "HIGH", "FROM", "KEYS AT"}};   /* "": a knob the page does not use */
 
 static int wlfo_on(uint32_t w) { return set.wlfo_rate[w] != 0u; }
 
@@ -210,6 +209,10 @@ static uint32_t knob_val(uint32_t k, uint32_t *max)   /* KNOB k's value on the p
         if (k == 2u) {
             *max = PL_FROM_N - 1u;
             return set.pl_from;
+        }
+        if (k == 3u) {
+            *max = PL_WIN_N - 1u;
+            return set.pl_win;
         }
         return k == 0u ? (uint32_t)(set.pl_lo - STEP_LO) : k == 1u ? (uint32_t)(set.pl_hi - STEP_LO) : 0u;
     }
@@ -251,7 +254,15 @@ static void knob_text(char *b, uint32_t k, uint32_t v)
     if (ui.page == PG_SEQ2) {
         if (k == 2u)
             str_cpy(b, v == PL_FROM_KEYS ? "THE KEYS" : "LOW-HIGH", 9);
-        else
+        else if (k == 3u) {                      /* "FOLLOW", "OCT -2" .. "OCT +2" */
+            if (!v || v >= PL_WIN_N)
+                str_cpy(b, "FOLLOW", 7);
+            else {
+                int32_t o = (int32_t)v - 1 - OCT_MAX;
+                str_cpy(b, o > 0 ? "OCT +" : "OCT ", 6);
+                fmt_int(b + str_len(b), o);
+            }
+        } else
             fmt_step(b, (int32_t)v + STEP_LO);
         return;
     }
@@ -316,7 +327,8 @@ static void draw_mix(void)                       /* KNOB 1..4: the four waves, t
                 bw = wide ? 98 : ui.page == PG_SEL || ui.page == PG_SEQ2 ? 72 : 112;
         if (!KNOB_NAME[ui.page][k][0])           /* a knob this page does not use: an empty row */
             continue;
-        int idle = ui.page == PG_SEQ2 && k < 2u && set.pl_from == PL_FROM_KEYS;   /* LOW, HIGH unused: grey */
+        int idle = ui.page == PG_SEQ2 && ((k < 2u && set.pl_from == PL_FROM_KEYS) ||
+                                          (k == 3u && set.pl_from == PL_FROM_BOUNDS));   /* unused just now: grey */
         v = knob_val(k, &max);
         cv_text_on(6, y + 1, &AF_S, KNOB_NAME[ui.page][k], idle ? C_DIM : C_MID, C_BG);
         cv_rect(bx, y + 4, bw, 8, C_SURF);
@@ -414,8 +426,8 @@ static int32_t clampi(int32_t v, int32_t lo, int32_t hi) { return v < lo ? lo : 
 
 static int32_t key_of(int32_t id) { return id - 13 * set.oct + KEY_MID; }   /* its key at this OCT (0..26: on the keys) */
 
-/* LOW or HIGH turned: its key and the other's blink; a bound not on the keys at this OCT: the status strip says at
- * which OCT it is */
+/* LOW or HIGH turned: both keys flash once; a bound not on the keys at this OCT: the status strip says at which OCT
+ * it is */
 static void bound_moved(int32_t id, const char *name)
 {
     int32_t o, best = 99;
@@ -472,6 +484,8 @@ static void ui_knobs(void)
                 set.pl_hi = (int8_t)clampi(set.pl_hi + s, STEP_LO, STEP_HI);
             else if (k == 2u)
                 set.pl_from = (uint8_t)clampi(set.pl_from + s, 0, PL_FROM_N - 1);
+            else
+                set.pl_win = (uint8_t)clampi(set.pl_win + s, 0, (int32_t)PL_WIN_N - 1);
             if (k < 2u && set.pl_from == PL_FROM_BOUNDS)
                 bound_moved(k == 0u ? set.pl_lo : set.pl_hi, k == 0u ? "LOW" : "HIGH");
         } else if (ui.page == PG_ENV)
@@ -614,8 +628,8 @@ static void ui_leds(void)                        /* the keys whose step is latch
             if (kk >= 0 && kk < 27)
                 keys |= 1u << kk;
         }
-    if ((int32_t)(ui.bounds_until - fm1_ms) > 0 && set.pl_from == PL_FROM_BOUNDS &&
-        (fm1_ms / BLINK_MS) % 2u == 0u) {        /* LOW's and HIGH's keys blink (on the keys at this OCT) */
+    if ((int32_t)(ui.bounds_until - fm1_ms) > 0 && set.pl_from == PL_FROM_BOUNDS) {   /* LOW's and HIGH's keys
+                                                 * flash (on the keys at this OCT) */
         int32_t lk = key_of(set.pl_lo), hk = key_of(set.pl_hi);
         if (lk >= 0 && lk < PL_KEYS)
             keys |= 1u << lk;
