@@ -53,7 +53,7 @@ jobs:
           V="${TAG#v}"
           cd "build/release-$V"
           gh release create "$TAG" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Thirteen $V" \
-            --notes "Thirteen $V for the M-VAVE FM-1. Install it with the web installer: https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/webapp/installer/ (Chrome or Edge), or python3 tools/fm1_install.py thirteen-$V.fwsc." \
+            --notes "Thirteen $V for the M-VAVE FM-1: a 13EDO drone machine with a built-in sampler (SEL: the WAVE page, KNOB 4 SOURCE: the synth or one of the sounds). Install it with the web installer: https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/webapp/installer/ (Chrome or Edge), or python3 tools/fm1_install.py thirteen-$V.fwsc." \
             ./*.fwsc ./*-app.bin SHA256SUMS LICENSE LICENSING.md
 
       - name: The installer site
