@@ -83,8 +83,10 @@ From Granulist (hansteg/granulist, v1.2), merged: one source at a time, SYNTH or
   NONE/twos/sowt/fl32/fl64; mixed to mono, DC removed (the mean, then 5 Hz), resampled to 11025 Hz (windowed sinc),
   normalised to 0.98, μ-law (μ = 255), shorter than 512 samples padded. All in SMP[], at most 420000 bytes (38.1 s)
   together; a file that does not fit is cut, the ones after it left out (said in the build's output). Per sound
-  SMP_OFF, SMP_LEN, SMP_NAME (12 characters), SMP_SRC_MS, SMP_OVER (1024 peak bins for the waveform). Now:
-  DX100_Deep2.aif (2.3 s), DX100_Gurgel1.aif (3.6 s), DX100_Hoelle.aif (8.6 s). The host test uses tests/samples/
+  SMP_OFF, SMP_LEN, SMP_NAME (12 characters), SMP_SRC_MS, SMP_OVER (1024 peak bins for the waveform). Now: 15
+  sounds, army, breshnev, deep, duenn, ed02, egg, gurgel, hoelle, karakuri, piano, pianolong, set007, tabla, warbler,
+  zitter (1.3 .. 3.8 s; 389439 bytes, 35.3 s; karakuri and warbler made WAV from mp3 and m4a, which the converter
+  does not read). The host test uses tests/samples/
   (an older DX100_Deep2.aif, 9.3 s, and inside.wav, 34.5 s, cut to 28.8 s: the limit), its header made by
   tests/run_tests.sh.
 - A source change (set.source): the one sounding fades out over 64 blocks (46 ms), the grains of a sound end, the new
